@@ -20,8 +20,18 @@ class RaftTransport:
                 )
                 response.raise_for_status()
             return True
-        except requests.RequestException:
-            print(f"{message.node_id}: could not send {message.message_type.value} to {node_id}", flush=True)
+        except requests.RequestException as error:
+            if isinstance(error, requests.Timeout):
+                reason = f"HTTP timeout ({self.request_timeout}s); delivery is uncertain"
+            elif isinstance(error, requests.ConnectionError):
+                reason = "connection failed"
+            else:
+                reason = str(error)
+            print(
+                f"{message.node_id} -> {node_id}: {message.message_type.value} "
+                f"(term {message.current_term}) failed: {reason}",
+                flush=True,
+            )
             return False
 
     async def broadcast(self, message):

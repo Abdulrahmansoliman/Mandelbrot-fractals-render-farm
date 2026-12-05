@@ -122,7 +122,7 @@ class RaftNode:
                         self.sent_length[follower] = len(self.logs)
                         self.acked_length[follower] = 0
                 print(f"{self.node_id}: Leader in term {self.current_term}", flush=True)
-                await self.replicate_to_followers()
+                self.replication_deadline = 0
 
         elif term > self.current_term:
             self.storage.save_state(term, None, self.logs, self.commit_length)

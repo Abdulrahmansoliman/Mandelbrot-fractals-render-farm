@@ -18,6 +18,7 @@ async def test_broadcast():
         try:
             await node.suspect()
             await node.receive_vote_response("node_2", 1, True)
+            await node.replicate_to_followers()
             assert len(transport.replications) == 2
             assert all(message.suffix == [] for _, message in transport.replications)
 

@@ -33,9 +33,12 @@ async def test_election():
             assert node.votes_received == {"node_1", "node_2"}
             assert node.current_role == "Candidate"
 
-            await node.receive_vote_response("node_3", 1, True)
+            node.replication_deadline = float("inf")
+            with patch.object(node, "replicate_to_followers", side_effect=AssertionError("The vote handler must finish without waiting for replication")):
+                await node.receive_vote_response("node_3", 1, True)
             assert node.current_role == "Leader"
             assert node.current_leader == "node_1"
+            assert node.replication_deadline == 0
             assert node.sent_length == {"node_2": 1, "node_3": 1, "node_4": 1}
             assert node.acked_length == {"node_1": 1, "node_2": 0, "node_3": 0, "node_4": 0}
 
@@ -45,7 +48,10 @@ async def test_election():
             node.election_deadline = 0
             task = asyncio.create_task(node.run())
             try:
-                await asyncio.sleep(0.12)
+                async def wait_for_replication():
+                    while len(node.transport.replications) < 3:
+                        await asyncio.sleep(0.01)
+                await asyncio.wait_for(wait_for_replication(), timeout=3)
                 assert node.current_role == "Leader"
                 assert node.current_term == 1
             finally:

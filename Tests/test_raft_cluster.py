@@ -77,6 +77,7 @@ def test_cluster():
 
             leader = wait_for_leader(client, nodes, processes)
             leader_id = leader["node_id"]
+            print(f"[TEST] Elected {leader_id} in term {leader['current_term']}; checking stable leadership", flush=True)
             time.sleep(6)
             stable = wait_for_leader(client, nodes, processes)
             assert stable["node_id"] == leader_id
@@ -93,8 +94,10 @@ def test_cluster():
             for url in nodes.values():
                 status = wait_for_status(client, url, lambda state: state["commit_length"] == 1, processes)
                 assert status["delivered_messages"] == ["before crash"]
+            print("[TEST] All three nodes committed 'before crash'", flush=True)
 
             leader_index = list(nodes).index(leader_id)
+            print(f"[TEST] Killing leader {leader_id}; requests to it may fail until it restarts", flush=True)
             processes[leader_index].terminate()
             processes[leader_index].join(timeout=5)
             assert not processes[leader_index].is_alive()
@@ -114,6 +117,7 @@ def test_cluster():
             surviving_nodes = {node_id: url for node_id, url in nodes.items() if node_id != leader_id}
             replacement = wait_for_leader(client, surviving_nodes, surviving, minimum_term=saved_term + 1)
             assert replacement["delivered_messages"] == ["before crash"]
+            print(f"[TEST] Elected replacement {replacement['node_id']} in term {replacement['current_term']}", flush=True)
             response = client.post(
                 f"{nodes[replacement['node_id']]}/raft/broadcast", json={"msg": "after crash"}, timeout=5
             )
@@ -122,11 +126,13 @@ def test_cluster():
             for url in surviving_nodes.values():
                 status = wait_for_status(client, url, lambda state: state["commit_length"] == 2, surviving)
                 assert status["delivered_messages"] == ["before crash", "after crash"]
+            print("[TEST] Both surviving nodes committed 'after crash'", flush=True)
 
             listener = stack.enter_context(socket.socket())
             listener.bind(address)
             listener.listen()
             listeners[leader_id] = listener
+            print(f"[TEST] Restarting {leader_id} using its saved SQLite database", flush=True)
             processes[leader_index] = launch(leader_id)
             agreed = wait_for_leader(client, nodes, processes, minimum_term=replacement["current_term"])
             status = wait_for_status(
@@ -146,7 +152,9 @@ def test_cluster():
                 assert [entry["msg"] for entry in storage.load_state()[2]] == ["before crash", "after crash"]
             finally:
                 storage.close()
+            print(f"[TEST] {leader_id} caught up and saved both committed messages", flush=True)
         finally:
+            print("[TEST] Stopping test nodes", flush=True)
             for process in processes:
                 if process.is_alive():
                     process.terminate()
