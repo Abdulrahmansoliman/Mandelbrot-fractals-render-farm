@@ -59,9 +59,17 @@ def test_cluster():
                     lambda state: state["current_term"] >= 2 and state["received_results"] > 0,
                     processes,
                 )
-                assert status["current_role"] in ("Follower", "Candidate")
+                assert status["current_role"] in ("Follower", "Candidate", "Leader")
                 assert status["voted_for"] in nodes or status["voted_for"] is None
-                assert status["current_leader"] is None
+                if status["current_role"] == "Leader":
+                    assert status["current_leader"] == node_id
+                    assert len(status["votes_received"]) >= 2
+
+            leader = wait_for_status(
+                client, nodes["node_1"], lambda state: state["current_role"] == "Leader", processes
+            )
+            assert leader["current_leader"] == "node_1"
+            assert len(leader["votes_received"]) >= 2
 
             response = client.post(f"{nodes['node_2']}/raft/messages", json={
                 "message_type": "RequestVote", "node_id": "node_1",
@@ -105,7 +113,7 @@ def test_cluster():
                 processes,
             )
             assert status["voted_for"] in nodes or status["voted_for"] is None
-            assert status["current_role"] in ("Follower", "Candidate")
+            assert status["current_role"] in ("Follower", "Candidate", "Leader")
         finally:
             for process in processes:
                 if process.is_alive():
@@ -114,7 +122,7 @@ def test_cluster():
                 process.join(timeout=5)
                 assert not process.is_alive()
 
-    print("Three real Raft processes exchanged HTTP messages and recovered persisted state after a crash!")
+    print("Three real Raft processes exchanged votes, elected a leader and recovered persisted state after a crash!")
 
 
 if __name__ == "__main__":

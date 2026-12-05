@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException
 
-from protocols.Raft.message import RequestVoteMessage, RequestVoteResultMessage
+from protocols.Raft.message import AppendEntriesMessage, BroadcastRequest, RequestVoteMessage, RequestVoteResultMessage
 from protocols.Raft.node import RaftNode
 
 
@@ -17,6 +17,8 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5)):
         app.state.last_request = None
         app.state.received_results = 0
         app.state.last_result = None
+        app.state.received_replications = 0
+        app.state.last_replication = None
         election_task = asyncio.create_task(node.run())
         try:
             yield
@@ -47,12 +49,27 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5)):
             "last_request": app.state.last_request,
             "received_results": app.state.received_results,
             "last_result": app.state.last_result,
+            "sent_length": node.sent_length,
+            "acked_length": node.acked_length,
+            "received_replications": app.state.received_replications,
+            "last_replication": app.state.last_replication,
         }
 
+    @app.post("/raft/broadcast", status_code=202)
+    async def broadcast_message(request: BroadcastRequest, forwarded: bool = False):
+        try:
+            return await app.state.node.broadcast_message(request.msg, forwarded)
+        except (ValueError, ConnectionError) as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
+
     @app.post("/raft/messages", status_code=202)
-    async def receive_message(message: RequestVoteMessage | RequestVoteResultMessage):
+    async def receive_message(message: RequestVoteMessage | RequestVoteResultMessage | AppendEntriesMessage):
         if message.node_id not in nodes:
             raise HTTPException(status_code=400, detail="Unknown node ID")
+        if isinstance(message, AppendEntriesMessage):
+            app.state.received_replications += 1
+            app.state.last_replication = message.model_dump(mode="json")
+            raise HTTPException(status_code=501, detail="Follower log handling is not implemented yet")
         if isinstance(message, RequestVoteMessage):
             app.state.received_requests += 1
             app.state.received_from.add(message.node_id)
@@ -64,6 +81,9 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5)):
 
         app.state.received_results += 1
         app.state.last_result = message.model_dump(mode="json")
+        await app.state.node.receive_vote_response(
+            message.node_id, message.current_term, message.vote_granted
+        )
         return {"received": True}
 
     return app

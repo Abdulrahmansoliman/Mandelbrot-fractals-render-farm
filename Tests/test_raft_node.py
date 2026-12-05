@@ -15,6 +15,20 @@ class RecordingTransport:
     def __init__(self, database_path):
         self.database_path = database_path
         self.messages = []
+        self.replications = []
+
+    def send(self, follower_id, message):
+        storage = RaftStorage(self.database_path)
+        try:
+            term, vote, logs, committed = storage.load_state()
+            assert term >= message.current_term
+            start = message.prefix_length
+            end = start + len(message.suffix)
+            assert logs[start:end] == message.model_dump(mode="json")["suffix"]
+        finally:
+            storage.close()
+        self.replications.append((follower_id, message))
+        return True
 
     async def broadcast(self, message):
         storage = RaftStorage(self.database_path)

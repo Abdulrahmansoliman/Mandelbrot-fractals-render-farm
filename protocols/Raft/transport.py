@@ -29,3 +29,19 @@ class RaftTransport:
             asyncio.to_thread(self.send, node_id, message) for node_id in self.nodes
         ))
         return dict(zip(self.nodes, results))
+
+    def forward_broadcast(self, leader_id, msg):
+        url = self.nodes[leader_id].rstrip("/")
+        try:
+            with requests.Session() as client:
+                client.trust_env = False
+                response = client.post(
+                    f"{url}/raft/broadcast",
+                    params={"forwarded": "true"},
+                    json={"msg": msg},
+                    timeout=self.request_timeout,
+                )
+                response.raise_for_status()
+                return response.json()
+        except requests.RequestException as error:
+            raise ConnectionError("Forwarding failed; the request may already be in the leader's log") from error
