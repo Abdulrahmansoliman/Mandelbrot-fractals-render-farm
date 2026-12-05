@@ -86,6 +86,11 @@ killed worker creates a new process and lets it finish its original assignment.
 
 ## How is the code organized?
 
+My Raft implementation has a separate [step 1 guide](protocols/Raft/README.md).
+I run it with `python -m protocols.Raft.run`. It starts three nodes with their
+own databases, election timers and HTTP vote requests. Vote handling and leader
+selection are not implemented yet, so it is not connected to the render farm.
+
 I keep the coordination mode separate from the HTTP server and the rendering code.
 
 | File or folder | What it does |

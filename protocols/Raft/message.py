@@ -1,17 +1,26 @@
 from enum import Enum
+from typing import Literal
+
+from pydantic import BaseModel, Field
 
 
-class MessageType(Enum):
+class MessageType(str, Enum):
     RequestVote = "RequestVote"
     RequestVoteResult = "RequestVoteResult"
     AppendEntries = "AppendEntries"
     AppendEntriesResult = "AppendEntriesResult"
 
 
-class RequestVoteMessage:
-    def __init__(self, node_id, current_term, log_length, last_term):
-        self.message_type = MessageType.RequestVote
-        self.node_id = node_id
-        self.current_term = current_term
-        self.log_length = log_length
-        self.last_term = last_term
+class RequestVoteMessage(BaseModel):
+    message_type: Literal[MessageType.RequestVote] = MessageType.RequestVote
+    node_id: str
+    current_term: int = Field(ge=0)
+    log_length: int = Field(ge=0)
+    last_term: int = Field(ge=0)
+
+
+class RequestVoteResultMessage(BaseModel):
+    message_type: Literal[MessageType.RequestVoteResult] = MessageType.RequestVoteResult
+    node_id: str
+    current_term: int = Field(ge=0)
+    vote_granted: bool
