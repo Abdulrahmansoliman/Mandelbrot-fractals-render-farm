@@ -37,7 +37,7 @@ async def test_election():
             assert node.current_role == "Leader"
             assert node.current_leader == "node_1"
             assert node.sent_length == {"node_2": 1, "node_3": 1, "node_4": 1}
-            assert node.acked_length == {"node_2": 0, "node_3": 0, "node_4": 0}
+            assert node.acked_length == {"node_1": 1, "node_2": 0, "node_3": 0, "node_4": 0}
 
             node.sent_length["node_2"] = 0
             await node.receive_vote_response("node_3", 1, True)

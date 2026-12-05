@@ -27,6 +27,28 @@ def wait_for_status(client, url, condition, processes, timeout=30):
     raise AssertionError(f"Timed out waiting for {url}")
 
 
+def wait_for_leader(client, nodes, processes, minimum_term=1):
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        assert all(process.is_alive() for process in processes), "A node exited unexpectedly"
+        try:
+            states = {node_id: client.get(f"{url}/status", timeout=1).json() for node_id, url in nodes.items()}
+            leaders = [state for state in states.values() if state["current_role"] == "Leader"]
+            if len(leaders) == 1:
+                leader = leaders[0]
+                if leader["current_term"] >= minimum_term and all(
+                    state["current_leader"] == leader["node_id"]
+                    and state["current_term"] == leader["current_term"]
+                    for state in states.values()
+                ):
+                    assert len(leader["votes_received"]) >= 2
+                    return leader
+        except requests.RequestException:
+            pass
+        time.sleep(0.1)
+    raise AssertionError("Nodes did not agree on a leader")
+
+
 def test_cluster():
     with TemporaryDirectory() as directory, ExitStack() as stack, requests.Session() as client:
         client.trust_env = False
@@ -44,7 +66,7 @@ def test_cluster():
         def launch(node_id):
             process = Process(
                 target=run_node,
-                args=(node_id, Path(directory) / f"{node_id}.sqlite", nodes, listeners[node_id], (0.4, 0.6)),
+                args=(node_id, Path(directory) / f"{node_id}.sqlite", nodes, listeners[node_id], (3, 5)),
             )
             process.start()
             return process
@@ -53,67 +75,77 @@ def test_cluster():
             for node_id in nodes:
                 processes.append(launch(node_id))
 
-            for node_id, url in nodes.items():
-                status = wait_for_status(
-                    client, url,
-                    lambda state: state["current_term"] >= 2 and state["received_results"] > 0,
-                    processes,
-                )
-                assert status["current_role"] in ("Follower", "Candidate", "Leader")
-                assert status["voted_for"] in nodes or status["voted_for"] is None
-                if status["current_role"] == "Leader":
-                    assert status["current_leader"] == node_id
-                    assert len(status["votes_received"]) >= 2
+            leader = wait_for_leader(client, nodes, processes)
+            leader_id = leader["node_id"]
+            time.sleep(6)
+            stable = wait_for_leader(client, nodes, processes)
+            assert stable["node_id"] == leader_id
+            assert stable["current_term"] == leader["current_term"]
+            assert stable["received_replication_results"] > 0
+            assert stable["last_replication_result"]["success"] is True
 
-            leader = wait_for_status(
-                client, nodes["node_1"], lambda state: state["current_role"] == "Leader", processes
-            )
-            assert leader["current_leader"] == "node_1"
-            assert len(leader["votes_received"]) >= 2
-
-            response = client.post(f"{nodes['node_2']}/raft/messages", json={
-                "message_type": "RequestVote", "node_id": "node_1",
-                "current_term": 9999, "log_length": 0, "last_term": 0,
-            }, timeout=3)
-            assert response.status_code == 202
-            assert response.json() == {"received": True, "vote_processed": True}
-            status = client.get(f"{nodes['node_1']}/status", timeout=3).json()
-            assert status["last_result"] == {
-                "message_type": "RequestVoteResult", "node_id": "node_2",
-                "current_term": 9999, "vote_granted": True,
-            }
-            response = client.post(f"{nodes['node_2']}/raft/messages", json={}, timeout=3)
+            response = client.post(f"{nodes[leader_id]}/raft/messages", json={}, timeout=3)
             assert response.status_code == 422
 
-            processes[0].terminate()
-            processes[0].join(timeout=5)
-            assert not processes[0].is_alive()
-            address = listeners["node_1"].getsockname()
-            listeners["node_1"].close()
-            storage = RaftStorage(Path(directory) / "node_1.sqlite")
+            response = client.post(f"{nodes[leader_id]}/raft/broadcast", json={"msg": "before crash"}, timeout=3)
+            assert response.status_code == 202
+            assert response.json()["committed"] is True
+            for url in nodes.values():
+                status = wait_for_status(client, url, lambda state: state["commit_length"] == 1, processes)
+                assert status["delivered_messages"] == ["before crash"]
+
+            leader_index = list(nodes).index(leader_id)
+            processes[leader_index].terminate()
+            processes[leader_index].join(timeout=5)
+            assert not processes[leader_index].is_alive()
+            address = listeners[leader_id].getsockname()
+            listeners[leader_id].close()
+            storage = RaftStorage(Path(directory) / f"{leader_id}.sqlite")
             try:
                 saved_term, saved_vote, logs, committed = storage.load_state()
-                assert saved_term >= 2
-                assert saved_vote in nodes or saved_vote is None
+                assert saved_term == leader["current_term"]
+                assert saved_vote == leader_id
+                assert committed == 1
+                assert logs == [{"msg": "before crash", "term": saved_term}]
             finally:
                 storage.close()
 
-            surviving = processes[1:]
-            current = client.get(f"{nodes['node_2']}/status", timeout=3).json()["current_term"]
-            wait_for_status(client, nodes["node_2"], lambda state: state["current_term"] > current, surviving)
+            surviving = [process for index, process in enumerate(processes) if index != leader_index]
+            surviving_nodes = {node_id: url for node_id, url in nodes.items() if node_id != leader_id}
+            replacement = wait_for_leader(client, surviving_nodes, surviving, minimum_term=saved_term + 1)
+            assert replacement["delivered_messages"] == ["before crash"]
+            response = client.post(
+                f"{nodes[replacement['node_id']]}/raft/broadcast", json={"msg": "after crash"}, timeout=5
+            )
+            assert response.status_code == 202
+            assert response.json()["committed"] is True
+            for url in surviving_nodes.values():
+                status = wait_for_status(client, url, lambda state: state["commit_length"] == 2, surviving)
+                assert status["delivered_messages"] == ["before crash", "after crash"]
 
             listener = stack.enter_context(socket.socket())
             listener.bind(address)
             listener.listen()
-            listeners["node_1"] = listener
-            processes[0] = launch("node_1")
+            listeners[leader_id] = listener
+            processes[leader_index] = launch(leader_id)
+            agreed = wait_for_leader(client, nodes, processes, minimum_term=replacement["current_term"])
             status = wait_for_status(
-                client, nodes["node_1"],
-                lambda state: state["current_term"] > saved_term and state["received_requests"] > 0,
+                client, nodes[leader_id],
+                lambda state: state["current_term"] == agreed["current_term"]
+                and state["current_role"] == "Follower"
+                and state["current_leader"] == agreed["node_id"]
+                and state["received_replications"] > 0
+                and state["commit_length"] == 2,
                 processes,
             )
-            assert status["voted_for"] in nodes or status["voted_for"] is None
-            assert status["current_role"] in ("Follower", "Candidate", "Leader")
+            assert status["current_leader"] == agreed["node_id"]
+            assert status["delivered_messages"] == ["before crash", "after crash"]
+            storage = RaftStorage(Path(directory) / f"{leader_id}.sqlite")
+            try:
+                assert storage.load_state()[3] == 2
+                assert [entry["msg"] for entry in storage.load_state()[2]] == ["before crash", "after crash"]
+            finally:
+                storage.close()
         finally:
             for process in processes:
                 if process.is_alive():
@@ -122,7 +154,7 @@ def test_cluster():
                 process.join(timeout=5)
                 assert not process.is_alive()
 
-    print("Three real Raft processes exchanged votes, elected a leader and recovered persisted state after a crash!")
+    print("Raft committed messages survived a leader crash, the replacement committed new work, and the restarted node caught up!")
 
 
 if __name__ == "__main__":

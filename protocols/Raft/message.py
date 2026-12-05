@@ -43,3 +43,14 @@ class AppendEntriesMessage(BaseModel):
     prefix_term: int = Field(ge=0)
     leader_commit: int = Field(ge=0)
     suffix: list[LogEntry]
+
+
+class AppendEntriesResultMessage(BaseModel):
+    message_type: Literal[MessageType.AppendEntriesResult] = MessageType.AppendEntriesResult
+    node_id: str
+    current_term: int = Field(ge=0)
+    ack: int = Field(ge=0)
+    success: bool
+    prefix_length: int = Field(ge=0)
+    conflict_term: int | None = Field(default=None, ge=0)
+    conflict_index: int | None = Field(default=None, ge=0)
