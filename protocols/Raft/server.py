@@ -2,16 +2,31 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
+from coordinator.job import JobAlreadyExistsError, RenderJob
 from protocols.Raft.message import AppendEntriesMessage, AppendEntriesResultMessage, BroadcastRequest, RequestVoteMessage, RequestVoteResultMessage
 from protocols.Raft.node import RaftNode
+from protocols.raft_coordinator import QUEUE_COMMANDS, RaftCoordinator
 
 
-def create_app(node_id, database_path, nodes, election_timeout=(3, 5)):
+class WorkerRequest(BaseModel):
+    worker_id: str = Field(min_length=1, pattern=r"\S")
+
+
+def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5):
     @asynccontextmanager
     async def lifespan(app):
         node = RaftNode(node_id, database_path, nodes, election_timeout)
+        try:
+            coordinator = RaftCoordinator(node, commit_timeout=commit_timeout)
+            coordinator.apply_committed_entries()
+            node.on_commit = coordinator.apply_committed_entries
+        except Exception:
+            node.close()
+            raise
         app.state.node = node
+        app.state.coordinator = coordinator
         app.state.received_requests = 0
         app.state.received_from = set()
         app.state.last_request = None
@@ -58,10 +73,45 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5)):
             "last_replication": app.state.last_replication,
             "received_replication_results": app.state.received_replication_results,
             "last_replication_result": app.state.last_replication_result,
+            "coordinator": app.state.coordinator.get_status(),
         }
+
+    @app.post("/jobs")
+    async def create_job(job: RenderJob):
+        node = app.state.node
+        coordinator = app.state.coordinator
+        try:
+            result = await coordinator.create_job(job.model_dump(mode="json"))
+        except JobAlreadyExistsError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(status_code=503, detail={
+                "message": str(error),
+                "leader_id": node.current_leader,
+                "leader_url": nodes.get(node.current_leader),
+            }) from error
+        return {
+            **result,
+            "job": coordinator.job,
+            "task_count": len(coordinator.queue.tasks),
+        }
+
+    @app.post("/tasks/request")
+    async def request_task(request: WorkerRequest):
+        node = app.state.node
+        try:
+            return await app.state.coordinator.request_task(request.worker_id)
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(status_code=503, detail={
+                "message": str(error),
+                "leader_id": node.current_leader,
+                "leader_url": nodes.get(node.current_leader),
+            }) from error
 
     @app.post("/raft/broadcast", status_code=202)
     async def broadcast_message(request: BroadcastRequest, forwarded: bool = False):
+        if isinstance(request.msg, dict) and request.msg.get("type") in QUEUE_COMMANDS:
+            raise HTTPException(status_code=400, detail="Queue commands must use /jobs or /tasks/request")
         try:
             return await app.state.node.broadcast_message(request.msg, forwarded)
         except (ValueError, ConnectionError) as error:

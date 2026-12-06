@@ -19,6 +19,7 @@ class RaftNode:
         self.election_timeout = election_timeout
         self.heartbeat_interval = election_timeout[0] / 3
         self.broadcast_lock = asyncio.Lock()
+        self.on_commit = None
         self.transport = transport if transport is not None else RaftTransport(self.nodes)
         self.storage = RaftStorage(database_path)
         try:
@@ -244,6 +245,8 @@ class RaftNode:
         self.commit_length = commit_length
         self.delivered_messages.extend(messages)
         self.replication_deadline = 0
+        if self.on_commit is not None:
+            self.on_commit()
 
     def append_entries(self, prefix_length, leader_commit, suffix):
         logs = self.logs.copy()
@@ -271,6 +274,8 @@ class RaftNode:
         self.logs = logs
         self.commit_length = commit_length
         self.delivered_messages.extend(messages)
+        if messages and self.on_commit is not None:
+            self.on_commit()
 
     async def broadcast_message(self, msg, forwarded=False):
         async with self.broadcast_lock:

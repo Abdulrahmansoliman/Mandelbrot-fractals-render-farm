@@ -1,0 +1,196 @@
+# Project plan
+
+## What I want to finish
+
+I want to submit a Mandelbrot rendering job, watch several workers complete its
+tiles, and see the system recover when workers, coordinators, or network links
+fail. The main focus is the distributed system. The image is the workload that
+helps me demonstrate it.
+
+For my one-to-two-day target, I will prioritize a complete demo using the single
+coordinator and Raft modes. VSR and gossip are later extensions, after this demo
+works. This is the order of work, not a promise that every extension fits that
+deadline.
+
+## Where I am now
+
+- [x] Calculate Mandelbrot pixels and render individual tiles.
+- [x] Split a job into tiles and track tasks in an in-memory queue.
+- [x] Run workers against a single coordinator over HTTP.
+- [x] Kill and restart workers, with task timeout recovery.
+- [x] Implement the core Raft election, replication, commitment, and SQLite storage.
+- [x] Test standalone Raft leader failure, replacement, and restarted-node catch-up.
+
+Raft now creates jobs and assigns tasks through its HTTP API. Every node applies
+the committed commands to its local queue and can rebuild jobs and assignments
+from SQLite. Raft completion, expiration and the full worker loop still need to
+be connected. Full image output, the live dashboard, and network chaos experiments
+remain.
+
+## 1. Connect Raft to the task queue
+
+- [x] Add a `RaftCoordinator` alongside `SingleCoordinator`.
+- [x] Implement `CREATE_JOB` and `ASSIGN_TASK` commands.
+- [ ] Implement `COMPLETE_TASK` and `EXPIRE_TASK` commands.
+- [x] Apply committed job and assignment commands in order on every coordinator.
+- [x] Return successful assignments only after commitment and application.
+- [ ] Return completion acknowledgments only after commitment and application.
+- [x] Rebuild jobs and assignments from the committed history after a restart.
+- [x] Establish the committed state before serving task requests with `SYNC_QUEUE`.
+
+I will have one logical durable queue with a local copy on each coordinator.
+The leader proposes changes; followers apply the same committed changes.
+Followers must not independently expire tasks using their own clocks. This
+follows Raft's [replicated state machine model](https://raft.github.io/raft.pdf).
+
+Example: the leader commits "assign task 5 to worker 2" before sending that
+assignment to worker 2.
+
+**Finished when:** queue replicas agree after catching up, and restarting a
+coordinator restores its committed jobs, assignments, attempts, and results.
+
+## 2. Make workers survive a leader change
+
+- [ ] Give workers the coordinator addresses and a way to find the current leader.
+- [ ] Retry communication failures without terminating the worker loop.
+- [ ] Keep request identities so a retried request can return its previous outcome.
+- [ ] Acknowledge a repeated accepted completion safely, without applying it twice.
+- [ ] Reject results from obsolete task attempts.
+- [ ] Define how task deadlines work after a leader change.
+- [ ] Use authoritative job status before deciding that a worker should exit.
+
+**Finished when:** I can kill the leader during rendering and the workers continue
+through the replacement leader without restarting the job. A lost completion
+response does not lose the accepted result or create another completion.
+
+## 3. Create one launcher and independent failure controls
+
+- [ ] Start either one baseline coordinator or three Raft coordinators.
+- [ ] Start a configurable number of worker processes.
+- [ ] Kill and restart individual workers and coordinators.
+- [ ] Fix `protocols/Raft/run.py` so the launcher and surviving nodes keep running
+  when one coordinator dies. It currently raises an error when any node exits,
+  then stops every remaining node in its cleanup block. I need to report the
+  individual failure and allow that node to restart using its existing database.
+- [ ] Preserve each coordinator's own database when restarting it.
+- [ ] Keep worker lifecycle control independent of the current Raft leader.
+
+**Finished when:** one startup command launches the selected mode, and stopping
+one node does not automatically stop the rest of the experiment.
+
+## 4. Finish job submission and image assembly
+
+- [ ] Accept and validate job settings through an API, then a form in the dashboard.
+- [ ] Give each job an identity so its tiles and results cannot mix with another job.
+- [ ] Assemble accepted tile results into their correct image positions.
+- [ ] Convert iteration counts into colors and save a PNG.
+- [ ] Show completed, still-running, and failed job outcomes clearly.
+- [ ] Rebuild the final image from committed results after leader recovery.
+
+For the first version, I will use small jobs and replicate the tile results in
+the log. I can move large results to separate durable storage later.
+
+**Finished when:** a submitted job produces a complete PNG with no missing or
+misplaced tiles, including after a worker or leader failure.
+
+## 5. Record events for visualization and statistics
+
+- [ ] Record message sends, receives, injected drops, delays, and timeouts.
+- [ ] Record elections, leader changes, node stops, and node restarts.
+- [ ] Record task assignments, retries, accepted completions, and job completion.
+- [ ] Include timestamps, sender, receiver, message type, term, and task ID where relevant.
+- [ ] Give events enough identifiers to connect a send with its response or failure.
+- [ ] Keep HTTP success, replication acknowledgment, and commitment distinct.
+- [ ] Save experiment configuration and events so results can be reviewed later.
+
+**Finished when:** I can explain a failure and its recovery from recorded events,
+including successful communication that is currently silent in the terminal.
+
+## 6. Build the live dashboard
+
+- [ ] Show coordinators, their roles, terms, log lengths, and committed lengths.
+- [ ] Show workers and their current assignments.
+- [ ] Draw message arrows from actual recorded events.
+- [ ] Show pending, running, completed, and failed task counts.
+- [ ] Add controls to submit jobs, kill nodes, and restart nodes.
+- [ ] Show an event timeline, rendering progress, and the final image.
+
+**Finished when:** someone watching the dashboard can see what failed, which node
+took over, and when useful work resumed without reading terminal output.
+
+## 7. Build repeatable chaos experiments
+
+- [ ] Kill a busy worker and verify task reassignment.
+- [ ] Kill the current leader while work is running.
+- [ ] Delay and drop real protocol messages, including responses.
+- [ ] Partition three coordinators into groups of one and two, including a case
+  where the old leader is isolated.
+- [ ] Heal the partition and restart stopped nodes without clearing their databases.
+- [ ] Lose a completion acknowledgment, change leaders, and retry the completion.
+- [ ] Combine failures in a scripted demo with recorded timing and random seeds.
+
+I will check that committed work survives, stale results are rejected, and an
+isolated minority cannot confirm new queue changes. The majority can continue
+when it can elect a leader and communicate with available workers. Workers may
+finish existing computations while commitment is unavailable.
+
+**Finished when:** the tests check recovery and correctness automatically, and the
+dashboard shows the same failures occurring in the actual processes and messages.
+
+## 8. Generate benchmark results
+
+- [ ] Compare `SingleCoordinator` and Raft using the same workload, worker count,
+  and failure schedule.
+- [ ] Measure completion time and throughput in tiles per second.
+- [ ] Measure leader election time separately from the time until a new task
+  completion is committed after a failure.
+- [ ] Count task retries, duplicate executions, and accepted completions.
+- [ ] Check for lost committed operations, missing results, and conflicting results.
+- [ ] Add memory usage and network traffic after the core measurements work.
+- [ ] Repeat experiments and show variation, failed runs, and unavailable metrics.
+- [ ] Save results and display a comparison table and throughput-over-time chart.
+
+The chart will mark failure and recovery events. I will distinguish repeated
+computation from accepting a task completion twice. The single-coordinator
+baseline may stop making progress after its coordinator fails; that is a result
+to report, not a run to hide.
+
+**Finished when:** the comparison is generated from real measurements with clear
+definitions of recovery time and success.
+
+## 9. Package, deploy, and prepare the demonstration
+
+- [ ] Package coordinators, workers, and the dashboard with configurable addresses.
+- [ ] Keep separate persistent storage for each coordinator.
+- [ ] Add a reproducible startup configuration and a chaos-demo command.
+- [ ] Run the failure and recovery checks in the deployed environment.
+- [ ] Update the README and diagrams to match what is actually implemented.
+- [ ] Document setup, startup, test commands, expected behavior, and limitations.
+- [ ] Keep destructive demo controls restricted to the intended demo environment.
+
+Docker Compose is an option for a reproducible deployment on one host. It can
+define and start multiple services together. A single-host deployment demonstrates
+process and simulated network failures; separate machines would be needed to
+demonstrate surviving the loss of an entire host. See the
+[Docker Compose documentation](https://docs.docker.com/compose/intro/features-uses/).
+
+**Finished when:** another person can start the system, submit a job, run the chaos
+demo, and inspect the resulting image and measurements using the documented steps.
+
+## Later: add the other protocol modes
+
+- [ ] Implement Viewstamped Replication and test its replication and view changes.
+- [ ] Define the task ownership, duplicate-work, and merge rules for a gossip mode.
+- [ ] Implement gossip with an appropriate convergent state representation.
+- [ ] Test convergence after partitions heal.
+- [ ] Reuse the renderer, event format, dashboard, fault controls, and benchmark runner.
+- [ ] Compare each mode against its stated guarantees, not execution time alone.
+
+These are additional protocol implementations. Gossip is not a direct replacement
+for Raft's strongly consistent task queue, so its assignment and reconciliation
+rules need an explicit design.
+
+## My next coding task
+
+Start with **step 1: the replicated task queue**. Connect committed Raft commands
+to task state before expanding the dashboard or implementing another protocol.
