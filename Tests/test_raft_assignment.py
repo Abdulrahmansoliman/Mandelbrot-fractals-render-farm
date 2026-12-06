@@ -1,4 +1,5 @@
 import asyncio
+import time
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -46,7 +47,9 @@ async def test_assignment_waits_for_commit_and_recovers():
 
             await acknowledge(node)
             await wait_for_log(node, 3)
-            assert node.logs[-1]["msg"] == {
+            command = node.logs[-1]["msg"].copy()
+            assert time.time() < command.pop("deadline") <= time.time() + coordinator.task_timeout
+            assert command == {
                 "type": "ASSIGN_TASK", "task_id": 0, "worker_id": "worker_1", "attempt": 1,
             }
             assert node.commit_length == 2

@@ -21,20 +21,21 @@ deadline.
 - [x] Implement the core Raft election, replication, commitment, and SQLite storage.
 - [x] Test standalone Raft leader failure, replacement, and restarted-node catch-up.
 
-Raft now creates jobs and assigns tasks through its HTTP API. Every node applies
-the committed commands to its local queue and can rebuild jobs and assignments
-from SQLite. Raft completion, expiration and the full worker loop still need to
-be connected. Full image output, the live dashboard, and network chaos experiments
-remain.
+Raft now creates jobs, assigns tasks, accepts results and recovers expired tasks.
+Every node rebuilds its queue from committed SQLite history. Workers find the
+leader and retry uncertain requests without recalculating the result. A test
+covers a lost completion reply, worker and leader crashes, and restart recovery.
+Full image output, the live dashboard, independent launcher controls, and wider
+network chaos experiments remain.
 
 ## 1. Connect Raft to the task queue
 
 - [x] Add a `RaftCoordinator` alongside `SingleCoordinator`.
 - [x] Implement `CREATE_JOB` and `ASSIGN_TASK` commands.
-- [ ] Implement `COMPLETE_TASK` and `EXPIRE_TASK` commands.
+- [x] Implement `COMPLETE_TASK` and `EXPIRE_TASK` commands.
 - [x] Apply committed job and assignment commands in order on every coordinator.
 - [x] Return successful assignments only after commitment and application.
-- [ ] Return completion acknowledgments only after commitment and application.
+- [x] Return completion acknowledgments only after commitment and application.
 - [x] Rebuild jobs and assignments from the committed history after a restart.
 - [x] Establish the committed state before serving task requests with `SYNC_QUEUE`.
 
@@ -51,13 +52,13 @@ coordinator restores its committed jobs, assignments, attempts, and results.
 
 ## 2. Make workers survive a leader change
 
-- [ ] Give workers the coordinator addresses and a way to find the current leader.
-- [ ] Retry communication failures without terminating the worker loop.
-- [ ] Keep request identities so a retried request can return its previous outcome.
-- [ ] Acknowledge a repeated accepted completion safely, without applying it twice.
-- [ ] Reject results from obsolete task attempts.
-- [ ] Define how task deadlines work after a leader change.
-- [ ] Use authoritative job status before deciding that a worker should exit.
+- [x] Give workers the coordinator addresses and a way to find the current leader.
+- [x] Retry communication failures without terminating the worker loop.
+- [x] Keep request identities so a retried request can return its previous outcome.
+- [x] Acknowledge a repeated accepted completion safely, without applying it twice.
+- [x] Reject results from obsolete task attempts.
+- [x] Define how task deadlines work after a leader change.
+- [x] Use authoritative job status before deciding that a worker should exit.
 
 **Finished when:** I can kill the leader during rendering and the workers continue
 through the replacement leader without restarting the job. A lost completion

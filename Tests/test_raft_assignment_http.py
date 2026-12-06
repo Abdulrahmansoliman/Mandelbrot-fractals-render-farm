@@ -29,6 +29,7 @@ def test_assignment_cluster():
             process = Process(
                 target=run_node,
                 args=(node_id, Path(directory) / f"{node_id}.sqlite", nodes, listeners[node_id]),
+                kwargs={"task_timeout": 300},
             )
             process.start()
             processes[node_id] = process

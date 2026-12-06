@@ -2,24 +2,39 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
 from coordinator.job import JobAlreadyExistsError, RenderJob
 from protocols.Raft.message import AppendEntriesMessage, AppendEntriesResultMessage, BroadcastRequest, RequestVoteMessage, RequestVoteResultMessage
 from protocols.Raft.node import RaftNode
 from protocols.raft_coordinator import QUEUE_COMMANDS, RaftCoordinator
+from task.errors import InvalidResultError, TaskNotFoundError
 
 
 class WorkerRequest(BaseModel):
     worker_id: str = Field(min_length=1, pattern=r"\S")
 
 
-def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5):
+class TaskCompletion(WorkerRequest):
+    task_id: int = Field(ge=0, strict=True)
+    attempt: int = Field(ge=1, strict=True)
+    result: list[list[StrictInt | None]]
+
+
+def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5, task_timeout=30, max_attempts=3):
+    async def check_task_timeouts(coordinator):
+        while True:
+            await asyncio.sleep(0.5)
+            try:
+                await coordinator.expire_tasks()
+            except (ValueError, RuntimeError, TimeoutError):
+                continue
+
     @asynccontextmanager
     async def lifespan(app):
         node = RaftNode(node_id, database_path, nodes, election_timeout)
         try:
-            coordinator = RaftCoordinator(node, commit_timeout=commit_timeout)
+            coordinator = RaftCoordinator(node, max_attempts, commit_timeout, task_timeout)
             coordinator.apply_committed_entries()
             node.on_commit = coordinator.apply_committed_entries
         except Exception:
@@ -37,11 +52,15 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
         app.state.received_replication_results = 0
         app.state.last_replication_result = None
         election_task = asyncio.create_task(node.run())
+        timeout_task = asyncio.create_task(check_task_timeouts(coordinator))
         try:
             yield
         finally:
             election_task.cancel()
+            timeout_task.cancel()
             try:
+                with suppress(asyncio.CancelledError):
+                    await timeout_task
                 with suppress(asyncio.CancelledError):
                     await election_task
             finally:
@@ -108,10 +127,40 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 "leader_url": nodes.get(node.current_leader),
             }) from error
 
+    @app.post("/tasks/complete")
+    async def complete_task(request: TaskCompletion):
+        node = app.state.node
+        try:
+            return await app.state.coordinator.complete_task(
+                request.task_id, request.worker_id, request.result, request.attempt,
+            )
+        except TaskNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except InvalidResultError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(status_code=503, detail={
+                "message": str(error),
+                "leader_id": node.current_leader,
+                "leader_url": nodes.get(node.current_leader),
+            }) from error
+
+    @app.get("/jobs/status")
+    async def get_job_status():
+        node = app.state.node
+        try:
+            return await app.state.coordinator.get_job_status()
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(status_code=503, detail={
+                "message": str(error),
+                "leader_id": node.current_leader,
+                "leader_url": nodes.get(node.current_leader),
+            }) from error
+
     @app.post("/raft/broadcast", status_code=202)
     async def broadcast_message(request: BroadcastRequest, forwarded: bool = False):
         if isinstance(request.msg, dict) and request.msg.get("type") in QUEUE_COMMANDS:
-            raise HTTPException(status_code=400, detail="Queue commands must use /jobs or /tasks/request")
+            raise HTTPException(status_code=400, detail="Queue commands must use the job and task endpoints")
         try:
             return await app.state.node.broadcast_message(request.msg, forwarded)
         except (ValueError, ConnectionError) as error:

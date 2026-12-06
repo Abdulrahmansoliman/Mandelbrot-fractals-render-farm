@@ -1,7 +1,10 @@
 import asyncio
+import math
+import time
 from copy import deepcopy
 
 from coordinator.job import JobAlreadyExistsError, RenderJob
+from task.errors import InvalidResultError, TaskNotFoundError
 from task.task import Task
 from tile_generator.tile_generator import TileGenerator
 
@@ -10,11 +13,16 @@ QUEUE_COMMANDS = ("CREATE_JOB", "SYNC_QUEUE", "ASSIGN_TASK", "COMPLETE_TASK", "E
 
 
 class RaftCoordinator:
-    def __init__(self, raft_node, max_attempts=3, commit_timeout=5):
-        if not commit_timeout > 0:
+    def __init__(self, raft_node, max_attempts=3, commit_timeout=5, task_timeout=30):
+        if not math.isfinite(commit_timeout) or commit_timeout <= 0:
             raise ValueError("Commit timeout must be positive")
+        if not math.isfinite(task_timeout) or task_timeout <= 0:
+            raise ValueError("Task timeout must be positive")
+        if type(max_attempts) is not int or max_attempts < 1:
+            raise ValueError("Maximum attempts must be a positive integer")
         self.raft_node = raft_node
         self.commit_timeout = commit_timeout
+        self.task_timeout = task_timeout
         self.job = None
         self.queue = Task(max_attempts)
         self.applied_length = 0
@@ -25,6 +33,7 @@ class RaftCoordinator:
         command = {
             "type": "CREATE_JOB",
             "job": job,
+            "max_attempts": self.queue.max_attempts,
         }
         result = await self.submit_command(command)
         if self.job != job:
@@ -82,6 +91,7 @@ class RaftCoordinator:
             job = RenderJob.model_validate(command["job"]).model_dump(mode="json")
             tiles = TileGenerator(job).generate_tiles()
             self.queue.add_task(tiles)
+            self.queue.max_attempts = command.get("max_attempts", 3)
             self.job = job
 
         elif command_type == "SYNC_QUEUE":
@@ -100,12 +110,25 @@ class RaftCoordinator:
             if not self.queue.pending or self.queue.pending[0] != task_id:
                 return
             self.queue.assign_task(worker_id)
+            record["deadline"] = command.get("deadline", 0)
 
         elif command_type == "COMPLETE_TASK":
-            raise NotImplementedError("Validate the result and attempt, then apply the completion safely")
+            record = self.queue.tasks.get(command["task_id"])
+            if not self._matches_assignment(record, command["worker_id"], command["attempt"]):
+                return
+            self._validate_result(record["task"], command["result"])
+            self.queue.complete_task(command["task_id"], command["worker_id"], deepcopy(command["result"]))
+            record["completed_by"] = command["worker_id"]
+            record.pop("deadline", None)
 
         elif command_type == "EXPIRE_TASK":
-            raise NotImplementedError("Check the recorded attempt, then retry or fail that task")
+            record = self.queue.tasks.get(command["task_id"])
+            if not self._matches_assignment(record, command["worker_id"], command["attempt"]):
+                return
+            if record.get("deadline", 0) != command["deadline"]:
+                return
+            self.queue.retry_task(command["task_id"])
+            record.pop("deadline", None)
 
         else:
             raise ValueError(f"Unknown command type: {command_type}")
@@ -115,10 +138,7 @@ class RaftCoordinator:
             raise ValueError("Worker ID must not be empty")
 
         async with self.request_lock:
-            synchronized = await self._submit_command({"type": "SYNC_QUEUE"})
-            node = self.raft_node
-            if node.current_role != "Leader" or node.current_term != synchronized["term"]:
-                raise RuntimeError("Leadership changed while preparing the task request; retry with the leader")
+            await self._sync_queue()
 
             task = self.queue.get_worker_task(worker_id)
             status = "already_assigned"
@@ -133,6 +153,7 @@ class RaftCoordinator:
                     "task_id": task_id,
                     "worker_id": worker_id,
                     "attempt": attempt,
+                    "deadline": time.time() + self.task_timeout,
                 })
                 record = self.queue.tasks[task_id]
                 if (
@@ -148,13 +169,105 @@ class RaftCoordinator:
                 "task": deepcopy(task),
                 "job": deepcopy(self.job),
                 "attempt": self.queue.tasks[task["task_id"]]["attempts"],
+                "deadline": self.queue.tasks[task["task_id"]]["deadline"],
             }
 
     async def complete_task(self, task_id, worker_id, result, attempt):
-        raise NotImplementedError("Build a COMPLETE_TASK command and submit it through Raft")
+        result = deepcopy(result)
+        async with self.request_lock:
+            await self._sync_queue()
+            record = self.queue.tasks.get(task_id)
+            if record is None:
+                raise TaskNotFoundError("Task not found")
+
+            if (
+                record["status"] == "COMPLETED"
+                and record.get("completed_by") == worker_id
+                and record["attempts"] == attempt
+            ):
+                self._validate_result(record["task"], result)
+                if record["result"] != result:
+                    raise InvalidResultError("This attempt already completed with a different result")
+                return {"accepted": True, "status": "already_completed"}
+
+            if not self._matches_assignment(record, worker_id, attempt):
+                return {"accepted": False, "reason": "stale_assignment"}
+
+            self._validate_result(record["task"], result)
+            await self._submit_command({
+                "type": "COMPLETE_TASK",
+                "task_id": task_id,
+                "worker_id": worker_id,
+                "attempt": attempt,
+                "result": result,
+            })
+            if (
+                record["status"] == "COMPLETED"
+                and record.get("completed_by") == worker_id
+                and record["attempts"] == attempt
+                and record["result"] == result
+            ):
+                return {"accepted": True, "status": "completed"}
+            return {"accepted": False, "reason": "stale_assignment"}
 
     async def expire_tasks(self):
-        raise NotImplementedError("Only the leader proposes expiration commands for timed-out assignments")
+        if self.raft_node.current_role != "Leader":
+            return
+        if not any(
+            record["status"] == "RUNNING" and record.get("deadline", 0) <= time.time()
+            for record in self.queue.tasks.values()
+        ):
+            return
+        async with self.request_lock:
+            await self._sync_queue()
+            now = time.time()
+            for task_id, record in self.queue.tasks.items():
+                if record["status"] != "RUNNING" or record.get("deadline", 0) > now:
+                    continue
+                await self._submit_command({
+                    "type": "EXPIRE_TASK",
+                    "task_id": task_id,
+                    "worker_id": record["worker_id"],
+                    "attempt": record["attempts"],
+                    "deadline": record.get("deadline", 0),
+                })
+
+    async def _sync_queue(self):
+        synchronized = await self._submit_command({"type": "SYNC_QUEUE"})
+        node = self.raft_node
+        if node.current_role != "Leader" or node.current_term != synchronized["term"]:
+            raise RuntimeError("Leadership changed while synchronizing the queue; retry with the leader")
+
+    def _matches_assignment(self, record, worker_id, attempt):
+        return (
+            record is not None
+            and record["status"] == "RUNNING"
+            and record["worker_id"] == worker_id
+            and record["attempts"] == attempt
+        )
+
+    def _validate_result(self, task, result):
+        rows = task["row_end"] - task["row_start"]
+        cols = task["col_end"] - task["col_start"]
+        if not isinstance(result, list) or len(result) != rows:
+            raise InvalidResultError(f"Expected {rows} rows")
+        for row in result:
+            if not isinstance(row, list) or len(row) != cols:
+                raise InvalidResultError(f"Each row must contain {cols} values")
+            for value in row:
+                if value is not None and (type(value) is not int or not 0 <= value < self.job["max_iterations"]):
+                    raise InvalidResultError("Pixels must be null or integer iteration counts below max_iterations")
+
+    async def get_job_status(self):
+        async with self.request_lock:
+            await self._sync_queue()
+            status = self.get_status()
+            status["finished"] = (
+                self.job is not None
+                and status["tasks"]["PENDING"]["count"] == 0
+                and status["tasks"]["RUNNING"]["count"] == 0
+            )
+            return status
 
     def get_status(self):
         summary = {

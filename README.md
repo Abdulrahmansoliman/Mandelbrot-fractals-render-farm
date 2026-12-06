@@ -13,10 +13,10 @@ image again.
 
 **The project is still in progress.** I have one coordinator and workers
 communicating over HTTP, with task timeouts and worker crash recovery.
-I also have three Raft nodes with SQLite storage. I can submit a job, request
-tasks from their leader, and recover the same assignments after a restart.
-Completing tasks through Raft, connecting the full worker loop, and producing
-the final image are still pending.
+I also have three Raft nodes with SQLite storage. Workers can request tiles,
+submit results, and find a replacement leader after a failure. Committed jobs,
+assignments, results and retries survive a coordinator restart. Producing the
+final image and building the live dashboard are still pending.
 
 ## How do I run it?
 
@@ -107,7 +107,7 @@ $request = @{ worker_id = "worker_1" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$leaderUrl/tasks/request" -ContentType "application/json" -Body $request -TimeoutSec 15 | ConvertTo-Json -Depth 6
 ```
 
-The response contains `status`, `task`, `job` and `attempt`. The first request
+The response contains `status`, `task`, `job`, `attempt` and `deadline`. The first request
 returns `status: assigned`. If I repeat it while that worker is busy, I get
 `status: already_assigned`, the same tile, and the same attempt number. Another
 worker ID can receive the next tile. If no task is available, I get `task: null`.
@@ -124,8 +124,8 @@ Followers and nodes without a majority return 503. If a request times out, its
 assignment may still commit. I retry with the same worker ID against the current
 leader to recover that assignment. Empty or whitespace-only worker IDs return 422.
 
-Raft completion and assignment timeouts are not implemented yet, so requested
-tasks stay `RUNNING`. The full worker loop is not connected to Raft yet.
+Assignments have a 30-second deadline by default. A busy-worker retry returns
+the same deadline. It does not extend the assignment.
 
 I test assignments, concurrent requests, leader failure, restart recovery and
 loss of the majority with:
@@ -138,7 +138,75 @@ loss of the majority with:
 The HTTP test manages its own processes and temporary databases. The normal Raft
 launcher still stops all nodes if one exits; fixing that launcher is in the plan.
 
-## How do I test a worker crash?
+## How do I run workers against Raft?
+
+After starting the Raft nodes and submitting a small job, I run this in another
+terminal:
+
+```powershell
+.\.venv\Scripts\python.exe -m worker.run_raft
+```
+
+This starts three workers. I change their count in `worker/run_raft.py`.
+The workers use the addresses in `protocols/Raft/run.py`. Passing a list of
+addresses to `Worker` or `WorkerManager` selects the Raft API. Passing one URL
+as a string keeps the original single-coordinator API.
+
+For each tile, the worker sends its `task_id`, `worker_id`, `attempt` and pixel
+grid to `POST /tasks/complete`. The leader checks the current assignment and
+the grid, commits `COMPLETE_TASK`, applies it to its queue, then returns
+`accepted: true`. Followers apply the same completion when they learn it is
+committed. Pixel values must be `null` or integers from 0 to `max_iterations - 1`.
+This checks the shape and values, not whether the worker calculated them honestly.
+
+If the success response is lost, the worker keeps its calculated grid and sends
+the same request again. An already accepted result returns `already_completed`.
+The same attempt with a different result returns 422. An obsolete attempt or
+wrong worker returns `accepted: false` with `reason: stale_assignment`.
+
+Connection failures, HTTP timeouts, and 502/503/504 responses make the worker try
+the other configured addresses. It uses a known leader address when one is
+provided. Between unsuccessful rounds, it waits about 1, 2, 4, then at most 5
+seconds. It keeps trying until a definite response or I stop it with `Ctrl+C`.
+It does not recalculate the tile during these retries. Other HTTP errors are
+reported instead of silently retried. The calculated result is kept in worker
+memory; if that process dies, another worker can recalculate the expired task.
+
+Only the leader proposes `EXPIRE_TASK`. Once it commits, every replica puts the
+task back in `PENDING`, or marks it `FAILED` after the configured attempt limit
+(three by default). The next assignment increases the attempt number. Completion
+and expiration are applied in log order, so whichever valid decision commits
+first wins. Passing the deadline alone does not reject a result.
+
+The assignment stores an absolute Unix deadline in the log. Restarting a node
+or electing a leader does not give the assignment extra time. Clocks should be
+synchronized between machines; clock changes can make retries happen early or
+late, while committed commands still determine the shared queue state. There
+are no lease renewals yet, so I choose a timeout longer than normal tile work.
+The retry limit is saved with the job. Old saved assignments without a deadline
+are treated as expired and recovered through a committed expiration command.
+
+Workers check `GET /jobs/status` before stopping. It confirms the queue through
+a majority and returns `finished: true` when a job exists and every task is
+completed or failed. Before a job is submitted, workers wait. `/status` remains
+a local diagnostic view and can be behind on followers.
+
+I can run the completion and recovery tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m Tests.test_raft_completion
+.\.venv\Scripts\python.exe -m Tests.test_worker_retries
+.\.venv\Scripts\python.exe -m Tests.test_raft_worker_recovery
+```
+
+The last test starts its own nodes and workers with temporary databases. It
+discards a successful completion response, kills a worker and the leader,
+checks that all tiles finish, and restarts the old leader to check its saved
+results. It also checks that a node without a majority cannot confirm job
+completion. I use this test for now because the normal cluster launcher's
+independent kill/restart controls are still unfinished.
+
+## How do I test a worker crash in the baseline mode?
 
 While the job is running, I open another PowerShell terminal and run:
 
@@ -192,9 +260,8 @@ killed worker creates a new process and lets it finish its original assignment.
 ## How is the code organized?
 
 My Raft implementation is in `protocols/Raft`. It handles elections, replication,
-commitment and SQLite recovery. `RaftCoordinator` connects committed job and
-assignment commands to the task queue. Raft completion and task expiration
-are still unfinished.
+commitment and SQLite recovery. `RaftCoordinator` connects committed jobs,
+assignments, completions and expiration decisions to each node's task queue.
 
 I keep the coordination mode separate from the HTTP server and the rendering code.
 
@@ -203,11 +270,12 @@ I keep the coordination mode separate from the HTTP server and the rendering cod
 | `main.py` | Chooses the mode and job settings, then starts the server and workers. |
 | `coordinator/server.py` | Builds the HTTP application with `create_app(protocol)` and passes requests to that mode. |
 | `protocols/single_coordinator.py` | Implements the current baseline: one local queue, FIFO assignments, status tracking and result checks. |
-| `protocols/raft_coordinator.py` | Commits jobs and assignments, then applies them to each node's local task queue. |
+| `protocols/raft_coordinator.py` | Commits queue operations, validates results and recovers timed-out assignments. |
 | `protocols/Raft/` | Runs the Raft nodes, HTTP messages and persistent logs. |
 | `coordinator/job.py` | Validates image settings before a job enters Raft. |
 | `task/` | Holds the task queue and shared task error types. |
 | `worker/` | Runs independent workers and sends their requests over HTTP. |
+| `worker/run_raft.py` | Starts three workers using the configured Raft addresses. |
 | `renderer/` and `tile_generator/` | Calculate pixels and split the image into tiles. |
 
 Each coordination mode needs `get_status()`, `request_task(worker_id)` and
@@ -215,9 +283,9 @@ Each coordination mode needs `get_status()`, `request_task(worker_id)` and
 status responses the workers already use. The HTTP layer converts task errors
 into HTTP responses; the mode does not depend on FastAPI.
 
-The single-coordinator mode runs workers today. Raft currently accepts jobs and
-task requests through its own launcher; it cannot yet replace
-`SingleCoordinator` in `main.py`. Other modes may need different state and merging
+The single-coordinator mode uses `main.py`. Raft uses its own node launcher and
+`worker.run_raft`; it cannot yet replace `SingleCoordinator` in `main.py`.
+Other modes may need different state and merging
 rules; sharing the HTTP interface does not give them the same guarantees.
 
 ## What is a Mandelbrot image?
@@ -283,7 +351,7 @@ still planned.
 3. **Queue the work.** Each tile starts as `PENDING`. The coordinator tracks
    its status, assigned worker, attempts and result. My current `Task` class
    keeps this in memory. In Raft mode, committed commands rebuild pending tiles
-   and running assignments after a restart. Replicated result handling is still pending.
+   assignments, accepted results and retry decisions after a restart.
 4. **Give tiles to workers.** A worker asks for work. The coordinator assigns
    a tile and marks it `RUNNING`. The worker uses the job settings and the
    tile's position in the full image to calculate its pixels.
@@ -319,14 +387,13 @@ The **durable queue** remembers what still needs to be done and what has
 already finished, even after a restart. A Python queue in memory alone cannot
 do that.
 
-I now run **three coordinators with Raft** for job submission and task assignment.
+I now run **three coordinators with Raft** for job submission and task processing.
 One is the leader. Raft keeps their saved history in agreement, so if the leader
-fails, another coordinator can take over using the saved job and assignments.
-At least two of the three must be available to commit new commands. Completion
-and expiration commands are the next part of this connection.
+fails, another coordinator can take over using the saved job, assignments and
+results. At least two of the three must be available to commit new commands.
 
 This is one logical durable queue with a copy inside each coordinator. I am
-not adding a separate queue server. Raft will confirm queue changes before
+not adding a separate queue server. Raft confirms queue changes before
 the leader sends an assignment or acknowledges a completed result.
 
 ## What have I built so far?
@@ -340,9 +407,8 @@ the leader sends an assignment or acknowledges a completed result.
 - [`SingleCoordinator`](protocols/single_coordinator.py): the current scheduling
   mode, using one local queue with no replication.
 - [`RaftCoordinator`](protocols/raft_coordinator.py) and [`Raft`](protocols/Raft):
-  accept jobs and task requests, apply committed commands on every node, and rebuild
-  queues and assignments from SQLite after a restart. The full worker loop is not
-  connected to this mode yet.
+  accept jobs, assignments and results, recover expired tasks, and rebuild queues
+  from SQLite after a restart. Workers retry through leader changes.
 - [`HTTP server`](coordinator/server.py) and [`Worker`](worker/worker.py):
   exchange task requests and tile results over HTTP.
 - [`main.py`](main.py): starts the coordinator and uses
@@ -350,14 +416,14 @@ the leader sends an assignment or acknowledges a completed result.
 - [`Tests`](Tests): assertion tests for the renderer, task queue, worker loop,
   single-coordinator mode, Raft, HTTP jobs and assignments, and coordinator recovery.
 
-My next distributed milestone is committing task results and connecting the full
-worker loop to Raft, so rendering can continue after a coordinator failure.
+My next milestone is a launcher with independent node controls, followed by image
+assembly, live visualization and more network failure experiments.
 
 ## Architecture diagrams
 
 These diagrams describe the **planned distributed system**. The current Python
-pieces are listed above. Raft, durable logs and replicated jobs and assignments now
-work. The full worker integration, leases, web UI and image assembly are planned.
+pieces are listed above. Raft, durable queue operations, worker retries and saved
+assignment deadlines now work. Lease renewals, the web UI and image assembly are planned.
 Message names describe a proposed protocol, not an implemented API.
 
 The first milestone uses one coordinator and two workers. The diagrams show the
@@ -429,7 +495,8 @@ An expired attempt becomes pending again or enters the durable failed-task list
 if the configured attempt limit is reached. The exact lease duration and retry
 limit are configuration choices. Wall-clock timeout detection is only a trigger
 for a proposal; committed state transitions determine which result is accepted.
-Lease timing across a leader change still needs an explicit implementation policy.
+The current implementation preserves each assignment's absolute deadline across
+leader changes. Lease renewals are not implemented yet.
 
 ![Planned worker recovery](docs/diagrams/03-worker-recovery.svg)
 
