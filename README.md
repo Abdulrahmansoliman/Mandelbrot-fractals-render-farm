@@ -26,19 +26,53 @@ From the project folder, with my virtual environment activated, I run:
 python main.py
 ```
 
-This starts one coordinator and three worker processes. The workers keep
-requesting tasks until the job finishes. The coordinator stays open so I can
-check the results. I press `Ctrl+C` to stop the server and remaining workers.
+This starts three Raft coordinators and three worker processes. The workers
+wait for a job, then request tiles until it finishes. I press `Ctrl+C` to stop
+the control server and its processes.
 
-I change the worker count, host, port and coordination mode in the `main(...)`
-call at the bottom of `main.py`. I keep the image settings in the `job`
-dictionary near the top of that file. The current mode is `SingleCoordinator`.
-The coordinator needs a free port; this launcher does not replace a server
-that is already running there.
+I change the settings in the `main(...)` call at the bottom of `main.py`:
+
+- `mode="raft"` starts nodes on ports 8011, 8012 and 8013.
+- `mode="single"` starts one baseline coordinator on port 8000, using the `job`
+  dictionary near the top of the file.
+- `worker_count=3` starts three workers.
+- `port=8080` is the control server port for either mode.
+
+I open `http://127.0.0.1:8080/docs` to see the kill, restart and status endpoints.
+These controls run separately from the coordinators, so killing the leader does
+not stop the controls or the surviving processes. Each server needs a free port.
+
+## How do I kill and restart a node?
+
+In another PowerShell terminal, I run:
+
+```powershell
+Invoke-RestMethod "http://127.0.0.1:8080/cluster/status" | ConvertTo-Json -Depth 5
+Invoke-RestMethod -Method Post "http://127.0.0.1:8080/nodes/node_1/kill"
+Invoke-RestMethod -Method Post "http://127.0.0.1:8080/nodes/node_1/restart"
+```
+
+The status shows each process's ID, whether it is alive, and its exit code.
+A restart creates a new process with the same node ID and address. A Raft node
+opens its existing SQLite database and catches up with the leader. The baseline
+coordinator has an in-memory queue, so restarting it starts its configured job again.
+Nodes do not restart automatically. Calling restart on a running node returns
+`restarted: false`.
+
+The same controls work for workers at `/workers/worker_1/kill` and
+`/workers/worker_1/restart`. Killing a worker stops its process; task deadlines
+handle unfinished work through the existing coordinator logic.
+
+I test these controls, saved-state recovery, both modes, startup failure and cleanup with:
+
+```powershell
+python -m Tests.test_cluster_manager
+```
 
 ## How do I submit a job through Raft?
 
-I start the three Raft nodes separately from the baseline render farm:
+I start `python main.py` with `mode="raft"`. This older command now starts the
+same full cluster, including workers and controls:
 
 ```powershell
 .\.venv\Scripts\python.exe -m protocols.Raft.run
@@ -89,7 +123,7 @@ duplicate tiles. Different settings return HTTP 409. Invalid settings return
 422. A follower returns 503 with the known leader address. A commitment timeout
 also returns 503; the command may still commit, so I retry with the same settings.
 The status is a local view and a follower can temporarily lag behind the leader.
-Tiles stay pending until I request them through the task endpoint below.
+The workers started by the launcher automatically request and render the tiles.
 
 I test submission, automatic follower application, leader failure and restart
 recovery using temporary databases and separate processes:
@@ -100,10 +134,11 @@ recovery using temporary databases and separate processes:
 
 ## How do I request a task through Raft?
 
-After submitting a job, I use the current leader address:
+For a manual task request, I use the current leader address and a separate worker
+ID. The automatic workers may already have taken or finished the available tiles:
 
 ```powershell
-$request = @{ worker_id = "worker_1" } | ConvertTo-Json
+$request = @{ worker_id = "manual_worker" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "$leaderUrl/tasks/request" -ContentType "application/json" -Body $request -TimeoutSec 15 | ConvertTo-Json -Depth 6
 ```
 
@@ -135,19 +170,19 @@ loss of the majority with:
 .\.venv\Scripts\python.exe -m Tests.test_raft_assignment_http
 ```
 
-The HTTP test manages its own processes and temporary databases. The normal Raft
-launcher still stops all nodes if one exits; fixing that launcher is in the plan.
+The HTTP test manages its own processes and temporary databases.
 
 ## How do I run workers against Raft?
 
-After starting the Raft nodes and submitting a small job, I run this in another
-terminal:
+`python main.py` already starts the workers. For separately managed Raft nodes,
+I can still start only the workers with:
 
 ```powershell
 .\.venv\Scripts\python.exe -m worker.run_raft
 ```
 
-This starts three workers. I change their count in `worker/run_raft.py`.
+This starts three workers. I do not run it alongside `main.py`, because both
+would create workers with the same IDs. I change their count in `worker/run_raft.py`.
 The workers use the addresses in `protocols/Raft/run.py`. Passing a list of
 addresses to `Worker` or `WorkerManager` selects the Raft API. Passing one URL
 as a string keeps the original single-coordinator API.
@@ -203,15 +238,15 @@ The last test starts its own nodes and workers with temporary databases. It
 discards a successful completion response, kills a worker and the leader,
 checks that all tiles finish, and restarts the old leader to check its saved
 results. It also checks that a node without a majority cannot confirm job
-completion. I use this test for now because the normal cluster launcher's
-independent kill/restart controls are still unfinished.
+completion. The launcher controls have a separate test in `Tests.test_cluster_manager`.
 
 ## How do I test a worker crash in the baseline mode?
 
-While the job is running, I open another PowerShell terminal and run:
+I set `mode="single"` in `main.py` and start it. While the job is running, I open
+another PowerShell terminal and run:
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/workers/worker_1/kill"
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/workers/worker_1/kill"
 Invoke-RestMethod -Uri "http://127.0.0.1:8000/status" | ConvertTo-Json -Depth 5
 ```
 
@@ -234,7 +269,7 @@ manager. It is a local demo control without authentication.
 To bring a stopped worker back, I run:
 
 ```powershell
-Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8000/workers/worker_1/restart"
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8080/workers/worker_1/restart"
 ```
 
 This starts a new process with the same worker ID. If the worker is still
@@ -267,7 +302,9 @@ I keep the coordination mode separate from the HTTP server and the rendering cod
 
 | File or folder | What it does |
 | --- | --- |
-| `main.py` | Chooses the mode and job settings, then starts the server and workers. |
+| `main.py` | Holds the settings and starts the control server. |
+| `cluster/manager.py` | Starts, kills and restarts coordinator and worker processes. |
+| `cluster/server.py` | Connects the control HTTP endpoints to the manager. |
 | `coordinator/server.py` | Builds the HTTP application with `create_app(protocol)` and passes requests to that mode. |
 | `protocols/single_coordinator.py` | Implements the current baseline: one local queue, FIFO assignments, status tracking and result checks. |
 | `protocols/raft_coordinator.py` | Commits queue operations, validates results and recovers timed-out assignments. |
@@ -275,7 +312,7 @@ I keep the coordination mode separate from the HTTP server and the rendering cod
 | `coordinator/job.py` | Validates image settings before a job enters Raft. |
 | `task/` | Holds the task queue and shared task error types. |
 | `worker/` | Runs independent workers and sends their requests over HTTP. |
-| `worker/run_raft.py` | Starts three workers using the configured Raft addresses. |
+| `worker/run_raft.py` | Starts workers only, for separately managed Raft nodes. |
 | `renderer/` and `tile_generator/` | Calculate pixels and split the image into tiles. |
 
 Each coordination mode needs `get_status()`, `request_task(worker_id)` and
@@ -283,9 +320,8 @@ Each coordination mode needs `get_status()`, `request_task(worker_id)` and
 status responses the workers already use. The HTTP layer converts task errors
 into HTTP responses; the mode does not depend on FastAPI.
 
-The single-coordinator mode uses `main.py`. Raft uses its own node launcher and
-`worker.run_raft`; it cannot yet replace `SingleCoordinator` in `main.py`.
-Other modes may need different state and merging
+Both modes use `main.py`. The cluster manager controls process lifetimes; it does
+not assign tasks or take part in Raft elections. Other modes may need different state and merging
 rules; sharing the HTTP interface does not give them the same guarantees.
 
 ## What is a Mandelbrot image?
@@ -411,13 +447,13 @@ the leader sends an assignment or acknowledges a completed result.
   from SQLite after a restart. Workers retry through leader changes.
 - [`HTTP server`](coordinator/server.py) and [`Worker`](worker/worker.py):
   exchange task requests and tile results over HTTP.
-- [`main.py`](main.py): starts the coordinator and uses
-  [`WorkerManager`](worker/worker_manager.py) to run three workers together.
+- [`main.py`](main.py) and [`ClusterManager`](cluster/manager.py): start either
+  mode and provide independent kill/restart controls for coordinators and workers.
 - [`Tests`](Tests): assertion tests for the renderer, task queue, worker loop,
   single-coordinator mode, Raft, HTTP jobs and assignments, and coordinator recovery.
 
-My next milestone is a launcher with independent node controls, followed by image
-assembly, live visualization and more network failure experiments.
+My next milestone is image assembly, followed by live visualization and more
+network failure experiments.
 
 ## Architecture diagrams
 

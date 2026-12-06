@@ -25,8 +25,8 @@ Raft now creates jobs, assigns tasks, accepts results and recovers expired tasks
 Every node rebuilds its queue from committed SQLite history. Workers find the
 leader and retry uncertain requests without recalculating the result. A test
 covers a lost completion reply, worker and leader crashes, and restart recovery.
-Full image output, the live dashboard, independent launcher controls, and wider
-network chaos experiments remain.
+One launcher now starts either mode with workers and independent kill/restart
+controls. Full image output, the live dashboard and wider network chaos experiments remain.
 
 ## 1. Connect Raft to the task queue
 
@@ -66,15 +66,13 @@ response does not lose the accepted result or create another completion.
 
 ## 3. Create one launcher and independent failure controls
 
-- [ ] Start either one baseline coordinator or three Raft coordinators.
-- [ ] Start a configurable number of worker processes.
-- [ ] Kill and restart individual workers and coordinators.
-- [ ] Fix `protocols/Raft/run.py` so the launcher and surviving nodes keep running
-  when one coordinator dies. It currently raises an error when any node exits,
-  then stops every remaining node in its cleanup block. I need to report the
-  individual failure and allow that node to restart using its existing database.
-- [ ] Preserve each coordinator's own database when restarting it.
-- [ ] Keep worker lifecycle control independent of the current Raft leader.
+- [x] Start either one baseline coordinator or three Raft coordinators.
+- [x] Start a configurable number of worker processes.
+- [x] Kill and restart individual workers and coordinators.
+- [x] Keep the launcher and surviving nodes running when one coordinator dies.
+  The control API reports process status and restarts a stopped node on request.
+- [x] Preserve each Raft coordinator's own database when restarting it.
+- [x] Keep worker lifecycle control independent of the current Raft leader.
 
 **Finished when:** one startup command launches the selected mode, and stopping
 one node does not automatically stop the rest of the experiment.
@@ -193,5 +191,5 @@ rules need an explicit design.
 
 ## My next coding task
 
-Start with **step 1: the replicated task queue**. Connect committed Raft commands
-to task state before expanding the dashboard or implementing another protocol.
+Continue with **step 4: image assembly**. Put the committed tile results in their
+correct positions and save the complete image before expanding the dashboard.

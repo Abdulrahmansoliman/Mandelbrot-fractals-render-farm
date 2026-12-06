@@ -64,6 +64,17 @@ class WorkerManager:
         for process in self.processes:
             process.join()
 
+    def get_status(self):
+        with self.lock:
+            workers = {}
+            for worker_id, process in self.workers:
+                workers[worker_id] = {
+                    "pid": process.pid,
+                    "alive": process.is_alive(),
+                    "exit_code": process.exitcode,
+                }
+            return workers
+
     def kill(self, w_id):
         with self.lock:
             for worker_id, process in self.workers:
