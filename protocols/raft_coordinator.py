@@ -4,6 +4,7 @@ import time
 from copy import deepcopy
 
 from coordinator.job import JobAlreadyExistsError, RenderJob
+from event_log import log_event
 from task.errors import InvalidResultError, TaskNotFoundError
 from task.task import Task
 from tile_generator.tile_generator import TileGenerator
@@ -138,6 +139,16 @@ class RaftCoordinator:
 
         else:
             raise ValueError(f"Unknown command type: {command_type}")
+
+        if command_type == "CREATE_JOB":
+            detail = f"CREATE_JOB -> {len(self.queue.tasks)} pending tasks"
+        else:
+            record = self.queue.tasks[command["task_id"]]
+            detail = (
+                f"{command_type}: task {command['task_id']}, worker {command['worker_id']}, "
+                f"attempt {command['attempt']} -> {record['status']}"
+            )
+        log_event(self.raft_node.node_id, f"{self.raft_node.current_role} applied committed command to local queue: {detail}")
 
     async def request_task(self, worker_id):
         if not isinstance(worker_id, str) or not worker_id.strip():

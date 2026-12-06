@@ -90,7 +90,7 @@ def test_cluster():
 
             response = client.post(f"{nodes[leader_id]}/raft/broadcast", json={"msg": "before crash"}, timeout=3)
             assert response.status_code == 202
-            assert response.json()["committed"] is True
+            assert response.json()["log_length"] == 1
             for url in nodes.values():
                 status = wait_for_status(client, url, lambda state: state["commit_length"] == 1, processes)
                 assert status["delivered_messages"] == ["before crash"]
@@ -122,7 +122,7 @@ def test_cluster():
                 f"{nodes[replacement['node_id']]}/raft/broadcast", json={"msg": "after crash"}, timeout=5
             )
             assert response.status_code == 202
-            assert response.json()["committed"] is True
+            assert response.json()["log_length"] == 2
             for url in surviving_nodes.values():
                 status = wait_for_status(client, url, lambda state: state["commit_length"] == 2, surviving)
                 assert status["delivered_messages"] == ["before crash", "after crash"]

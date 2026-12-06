@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field, StrictInt
 
 from coordinator.job import JobAlreadyExistsError, RenderJob
+from event_log import log_event
 from protocols.Raft.message import (
     AppendEntriesMessage,
     AppendEntriesResultMessage,
@@ -48,6 +49,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             )
             coordinator.apply_committed_entries()
             node.on_commit = coordinator.apply_committed_entries
+            log_event(node_id, f"Started as {node.current_role}; loaded {len(node.logs)} log entries, {node.commit_length} committed, from SQLite")
         except Exception:
             node.close()
             raise

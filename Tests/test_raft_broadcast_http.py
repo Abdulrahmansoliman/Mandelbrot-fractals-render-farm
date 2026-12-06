@@ -74,11 +74,13 @@ def test_http_broadcast():
                 assert response.status_code == 503
                 assert client.post(f"{nodes['node_1']}/raft/broadcast", json={}, timeout=3).status_code == 422
 
-                for msg in ("first", "second"):
+                for length, msg in enumerate(("first", "second"), start=1):
                     response = client.post(f"{nodes['node_2']}/raft/broadcast", json={"msg": msg}, timeout=3)
                     assert response.status_code == 202
                     assert response.json()["leader_id"] == "node_1"
-                    assert response.json()["committed"] is True
+                    assert response.json()["log_length"] == length
+                    for url in nodes.values():
+                        wait_for_commit(client, url, length)
                 status = client.get(f"{nodes['node_1']}/status", timeout=3).json()
                 assert status["log_length"] == 2
                 assert status["commit_length"] == 2
@@ -125,7 +127,6 @@ def test_http_broadcast():
                 )
                 assert response.status_code == 202
                 assert response.json()["log_length"] == 3
-                assert response.json()["committed"] is True
 
                 delivered = ["first", "second", {"operation": "add_task", "task_id": 3}]
                 for node_id in nodes:

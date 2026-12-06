@@ -240,6 +240,43 @@ checks that all tiles finish, and restarts the old leader to check its saved
 results. It also checks that a node without a majority cannot confirm job
 completion. The launcher controls have a separate test in `Tests.test_cluster_manager`.
 
+The recovery test announces each step before killing or restarting a process.
+Each event shows the time and the node or worker ID. Task messages also show
+the task ID, attempt and new state. Repeated connection failures are summarized
+every five seconds, and a successful send after a failure prints a recovery
+message. This only reduces console output; the retries still happen.
+
+I can also follow each job or task command through Raft: the leader appends it,
+sends it to followers, followers save it and send acknowledgements, then the
+leader commits it after a majority. Followers show when they learn the commit
+position and apply the command to their own queues. An acknowledgement means
+the entry was saved; it does not by itself mean the follower committed it.
+`log[N]` is the zero-based Raft log position, while `task_id` identifies a tile.
+Routine `SYNC_QUEUE` entries and repeated idle heartbeats stay quiet. Batch
+descriptions show up to four commands, and queue changes are printed individually.
+The test uses the worker IDs `worker_1`, `worker_2` and `worker_3`.
+
+At the end, I get a table with the observed leader replacement time, task
+recovery time, node restart time, task reassignments and completed/failed counts.
+Task recovery includes waiting for the remaining assignment deadline. These
+are measurements from a four-tile correctness test, not a rendering benchmark.
+The final failure stops both followers to test loss of majority; it does not
+simulate a network partition.
+
+HTTP delivery and commitment are different events in the output. The leader
+sends to each follower independently, with at most one replication request in
+flight per follower. Job and task requests still wait for their own command to
+be committed and applied locally before returning success. A slow follower
+does not make the worker wait after that. The raw `/raft/broadcast` endpoint
+returns HTTP 202 after appending locally, so its `committed` field may be false;
+I check `/status` to see commitment later.
+
+I can test the slow-follower behavior separately with:
+
+```powershell
+.\.venv\Scripts\python.exe -m Tests.test_raft_replication
+```
+
 ## How do I test a worker crash in the baseline mode?
 
 I set `mode="single"` in `main.py` and start it. While the job is running, I open

@@ -1,12 +1,44 @@
 import asyncio
+import time
+from threading import Lock
 
 import requests
+
+from event_log import log_event
 
 
 class RaftTransport:
     def __init__(self, nodes, request_timeout=1):
         self.nodes = dict(nodes)
         self.request_timeout = request_timeout
+        self.failures = {}
+        self.successful_links = set()
+        self.log_lock = Lock()
+
+    def report_send(self, node_id, message, reason=None):
+        key = (node_id, message.message_type.value)
+        actor = f"{message.node_id} -> {node_id}"
+        label = f"{message.message_type.value} (term {message.current_term})"
+        with self.log_lock:
+            if reason is None:
+                failures = self.failures.pop(key, None)
+                if failures is not None:
+                    log_event(actor, f"{label}: HTTP delivery recovered after {failures['count']} failed sends")
+                elif key not in self.successful_links:
+                    log_event(actor, f"{label}: HTTP delivery succeeded; repeated successes stay quiet")
+                self.successful_links.add(key)
+                return
+
+            now = time.monotonic()
+            failures = self.failures.get(key)
+            if failures is None:
+                self.failures[key] = {"count": 1, "last_report": now}
+                log_event(actor, f"{label} failed: {reason}; repeats summarized every 5s")
+            else:
+                failures["count"] += 1
+                if now - failures["last_report"] >= 5:
+                    failures["last_report"] = now
+                    log_event(actor, f"{label}: still failing, {failures['count']} failed sends so far; {reason}")
 
     def send(self, node_id, message):
         url = self.nodes[node_id].rstrip("/")
@@ -19,6 +51,7 @@ class RaftTransport:
                     timeout=self.request_timeout,
                 )
                 response.raise_for_status()
+            self.report_send(node_id, message)
             return True
         except requests.RequestException as error:
             if isinstance(error, requests.Timeout):
@@ -27,11 +60,7 @@ class RaftTransport:
                 reason = "connection failed"
             else:
                 reason = str(error)
-            print(
-                f"{message.node_id} -> {node_id}: {message.message_type.value} "
-                f"(term {message.current_term}) failed: {reason}",
-                flush=True,
-            )
+            self.report_send(node_id, message, reason)
             return False
 
     async def broadcast(self, message):

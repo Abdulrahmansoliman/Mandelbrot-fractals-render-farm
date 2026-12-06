@@ -19,10 +19,12 @@ async def test_broadcast():
             await node.suspect()
             await node.receive_vote_response("node_2", 1, True)
             await node.replicate_to_followers()
+            await node.finish_replication()
             assert len(transport.replications) == 2
             assert all(message.suffix == [] for _, message in transport.replications)
 
             result = await node.broadcast_message({"operation": "add_task", "task_id": 0})
+            await node.finish_replication()
             assert result == {"leader_id": "node_1", "term": 1, "log_length": 1, "committed": False}
             assert node.acked_length == {"node_1": 1, "node_2": 0, "node_3": 0}
             assert node.commit_length == 0
@@ -34,6 +36,7 @@ async def test_broadcast():
                 assert message.model_dump(mode="json")["suffix"] == node.logs
 
             await asyncio.gather(node.broadcast_message("second"), node.broadcast_message("third"))
+            await node.finish_replication()
             assert [entry["msg"] for entry in node.logs][1:] == ["second", "third"]
 
             sent = len(transport.replications)
