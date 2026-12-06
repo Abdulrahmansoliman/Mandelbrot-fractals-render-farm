@@ -53,7 +53,7 @@ def running_controls(manager):
             assert not thread.is_alive(), "Control server did not stop"
             assert not manager.running
             assert all(not process.is_alive() for process in manager.node_processes.values())
-            assert all(not process.is_alive() for process in manager.worker_manager.processes)
+            assert all(not process.is_alive() for process in manager.worker_manager.workers.values())
 
 
 def post_control(client, url, path, expected=200):
@@ -185,7 +185,7 @@ def test_startup_failure():
             assert not manager.running
             assert len(manager.node_processes) == 1
             assert not manager.node_processes["node_1"].is_alive()
-            assert not manager.worker_manager.processes
+            assert not manager.worker_manager.workers
             assert occupied.fileno() != -1
         finally:
             manager.stop()

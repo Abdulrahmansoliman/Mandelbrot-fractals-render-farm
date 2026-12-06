@@ -52,27 +52,27 @@ def test_recovery(restart=False):
                             break
                     time.sleep(0.05)
                 assert task_id is not None, "Worker did not receive a task"
-                old_process = manager.processes[0]
+                old_process = manager.workers["worker_1"]
                 response = client.post(f"{url}/workers/worker_1/restart", timeout=3)
                 assert response.json() == {"worker_id": "worker_1", "restarted": False}
-                assert manager.processes[0] is old_process
+                assert manager.workers["worker_1"] is old_process
                 assert client.post(f"{url}/workers/unknown/restart", timeout=3).status_code == 404
                 response = client.post(f"{url}/workers/unknown/kill", timeout=3)
                 assert response.status_code == 404
-                assert all(process.is_alive() for process in manager.processes)
+                assert all(process.is_alive() for process in manager.workers.values())
                 response = client.post(f"{url}/workers/worker_1/kill", timeout=3)
                 assert response.json() == {"worker_id": "worker_1", "killed": True}
-                assert not manager.processes[0].is_alive()
+                assert not manager.workers["worker_1"].is_alive()
                 assert client.post(f"{url}/workers/worker_1/kill", timeout=3).json()["killed"] is False
                 if restart:
                     with patch("worker.worker_manager.Worker", Worker):
                         response = client.post(f"{url}/workers/worker_1/restart", timeout=5)
                     assert response.json() == {"worker_id": "worker_1", "restarted": True}
-                    assert manager.processes[0] is not old_process
-                    assert manager.processes[0].pid != old_process.pid
-                    assert manager.workers[0] == ("worker_1", manager.processes[0])
+                    assert manager.workers["worker_1"] is not old_process
+                    assert manager.workers["worker_1"].pid != old_process.pid
+                    assert manager.workers["worker_1"].name == "worker_1"
                     assert "worker_1" not in manager.killed_workers
-                    assert len(manager.processes) == len(manager.workers) == 3
+                    assert len(manager.workers) == 3
                 while time.monotonic() < deadline:
                     status = client.get(f"{url}/status", timeout=3).json()
                     if status["COMPLETED"]["count"] == 4:
@@ -86,7 +86,7 @@ def test_recovery(restart=False):
                 server.should_exit = True
                 thread.join(timeout=10)
                 assert not thread.is_alive()
-                assert all(not process.is_alive() for process in manager.processes)
+                assert all(not process.is_alive() for process in manager.workers.values())
     if restart:
         print("Worker restarted over HTTP with a new process; all tasks completed!")
     else:

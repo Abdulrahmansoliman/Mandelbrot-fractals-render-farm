@@ -35,10 +35,16 @@ class RaftTransport:
             return False
 
     async def broadcast(self, message):
-        results = await asyncio.gather(*(
-            asyncio.to_thread(self.send, node_id, message) for node_id in self.nodes
-        ))
-        return dict(zip(self.nodes, results))
+        node_ids = list(self.nodes)
+        pending_sends = []
+        for node_id in node_ids:
+            pending_sends.append(asyncio.to_thread(self.send, node_id, message))
+
+        results = await asyncio.gather(*pending_sends)
+        results_by_node = {}
+        for index, node_id in enumerate(node_ids):
+            results_by_node[node_id] = results[index]
+        return results_by_node
 
     def forward_broadcast(self, leader_id, msg):
         url = self.nodes[leader_id].rstrip("/")

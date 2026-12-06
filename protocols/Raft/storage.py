@@ -25,7 +25,9 @@ class RaftStorage:
         row = self.connection.execute(
             "SELECT current_term, voted_for, logs, commit_length FROM raft_state WHERE id = 1"
         ).fetchone()
-        return row[0], row[1], json.loads(row[2]), row[3]
+        current_term, voted_for, saved_logs, commit_length = row
+        logs = json.loads(saved_logs)
+        return current_term, voted_for, logs, commit_length
 
     def save_state(self, current_term, voted_for, logs, commit_length):
         with self.connection:

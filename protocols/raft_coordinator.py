@@ -53,18 +53,24 @@ class RaftCoordinator:
         try:
             async with asyncio.timeout(self.commit_timeout):
                 result = await node.broadcast_message(command, forwarded=True)
-                log_length = result["log_length"]
-                entry = {"msg": command, "term": result["term"]}
+                required_commit_length = result["log_length"]
+                entry_index = required_commit_length - 1
+                submitted_term = result["term"]
+                submitted_entry = {"msg": command, "term": submitted_term}
 
                 while True:
-                    if len(node.logs) < log_length or node.logs[log_length - 1] != entry:
+                    if len(node.logs) < required_commit_length:
+                        raise RuntimeError("The submitted log entry was replaced")
+                    if node.logs[entry_index] != submitted_entry:
                         raise RuntimeError("The submitted log entry was replaced")
 
-                    if node.commit_length >= log_length:
+                    if node.commit_length >= required_commit_length:
                         self.apply_committed_entries()
-                        return {**result, "committed": True}
+                        response = result.copy()
+                        response["committed"] = True
+                        return response
 
-                    if node.current_role != "Leader" or node.current_term != result["term"]:
+                    if node.current_role != "Leader" or node.current_term != submitted_term:
                         raise RuntimeError(
                             "Leadership changed before commitment was confirmed; the command may still commit"
                         )
@@ -148,28 +154,26 @@ class RaftCoordinator:
                 task = self.queue.peek_task()
                 task_id = task["task_id"]
                 attempt = self.queue.tasks[task_id]["attempts"] + 1
-                await self._submit_command({
+                command = {
                     "type": "ASSIGN_TASK",
                     "task_id": task_id,
                     "worker_id": worker_id,
                     "attempt": attempt,
                     "deadline": time.time() + self.task_timeout,
-                })
+                }
+                await self._submit_command(command)
                 record = self.queue.tasks[task_id]
-                if (
-                    record["status"] != "RUNNING"
-                    or record["worker_id"] != worker_id
-                    or record["attempts"] != attempt
-                ):
+                if not self._matches_assignment(record, worker_id, attempt):
                     raise RuntimeError("The assignment was not applied; request a task again")
                 status = "assigned"
 
+            record = self.queue.tasks[task["task_id"]]
             return {
                 "status": status,
                 "task": deepcopy(task),
                 "job": deepcopy(self.job),
-                "attempt": self.queue.tasks[task["task_id"]]["attempts"],
-                "deadline": self.queue.tasks[task["task_id"]]["deadline"],
+                "attempt": record["attempts"],
+                "deadline": record["deadline"],
             }
 
     async def complete_task(self, task_id, worker_id, result, attempt):
@@ -194,13 +198,14 @@ class RaftCoordinator:
                 return {"accepted": False, "reason": "stale_assignment"}
 
             self._validate_result(record["task"], result)
-            await self._submit_command({
+            command = {
                 "type": "COMPLETE_TASK",
                 "task_id": task_id,
                 "worker_id": worker_id,
                 "attempt": attempt,
                 "result": result,
-            })
+            }
+            await self._submit_command(command)
             if (
                 record["status"] == "COMPLETED"
                 and record.get("completed_by") == worker_id
@@ -213,10 +218,12 @@ class RaftCoordinator:
     async def expire_tasks(self):
         if self.raft_node.current_role != "Leader":
             return
-        if not any(
-            record["status"] == "RUNNING" and record.get("deadline", 0) <= time.time()
-            for record in self.queue.tasks.values()
-        ):
+        has_expired_task = False
+        for record in self.queue.tasks.values():
+            if record["status"] == "RUNNING" and record.get("deadline", 0) <= time.time():
+                has_expired_task = True
+                break
+        if not has_expired_task:
             return
         async with self.request_lock:
             await self._sync_queue()
@@ -224,13 +231,14 @@ class RaftCoordinator:
             for task_id, record in self.queue.tasks.items():
                 if record["status"] != "RUNNING" or record.get("deadline", 0) > now:
                     continue
-                await self._submit_command({
+                command = {
                     "type": "EXPIRE_TASK",
                     "task_id": task_id,
                     "worker_id": record["worker_id"],
                     "attempt": record["attempts"],
                     "deadline": record.get("deadline", 0),
-                })
+                }
+                await self._submit_command(command)
 
     async def _sync_queue(self):
         synchronized = await self._submit_command({"type": "SYNC_QUEUE"})
@@ -239,12 +247,15 @@ class RaftCoordinator:
             raise RuntimeError("Leadership changed while synchronizing the queue; retry with the leader")
 
     def _matches_assignment(self, record, worker_id, attempt):
-        return (
-            record is not None
-            and record["status"] == "RUNNING"
-            and record["worker_id"] == worker_id
-            and record["attempts"] == attempt
-        )
+        if record is None:
+            return False
+        if record["status"] != "RUNNING":
+            return False
+        if record["worker_id"] != worker_id:
+            return False
+        if record["attempts"] != attempt:
+            return False
+        return True
 
     def _validate_result(self, task, result):
         rows = task["row_end"] - task["row_start"]
@@ -255,7 +266,11 @@ class RaftCoordinator:
             if not isinstance(row, list) or len(row) != cols:
                 raise InvalidResultError(f"Each row must contain {cols} values")
             for value in row:
-                if value is not None and (type(value) is not int or not 0 <= value < self.job["max_iterations"]):
+                if value is None:
+                    continue
+                if type(value) is not int:
+                    raise InvalidResultError("Pixels must be null or integer iteration counts below max_iterations")
+                if value < 0 or value >= self.job["max_iterations"]:
                     raise InvalidResultError("Pixels must be null or integer iteration counts below max_iterations")
 
     async def get_job_status(self):
@@ -270,10 +285,9 @@ class RaftCoordinator:
             return status
 
     def get_status(self):
-        summary = {
-            status: {"count": 0, "tasks": []}
-            for status in ("PENDING", "RUNNING", "COMPLETED", "FAILED")
-        }
+        summary = {}
+        for status in ("PENDING", "RUNNING", "COMPLETED", "FAILED"):
+            summary[status] = {"count": 0, "tasks": []}
         for task_id, record in self.queue.tasks.items():
             status = record["status"]
             summary[status]["count"] += 1
