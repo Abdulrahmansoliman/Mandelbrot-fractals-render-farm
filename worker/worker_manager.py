@@ -3,10 +3,24 @@ from threading import Lock
 import time
 
 from worker.worker import Worker
+from events import EventRecorder
+
+
+def run_worker(worker_id, coordinator_url, event_dir=None, run_id=None):
+    events = EventRecorder(worker_id, directory=event_dir, run_id=run_id)
+    try:
+        events.record("worker.started", "Worker process started.")
+        Worker(worker_id, coordinator_url, events=events).run()
+        events.record("worker.stopped", "Worker stopped normally.")
+    except Exception as error:
+        events.record("worker.error", f"Worker stopped with an error: {error}", level="ERROR")
+        raise
+    finally:
+        events.close()
 
 
 class WorkerManager:
-    def __init__(self, worker_count=3, coordinator_url="http://127.0.0.1:8000"):
+    def __init__(self, worker_count=3, coordinator_url="http://127.0.0.1:8000", event_dir=None, run_id=None, events=None):
         if worker_count < 1:
             raise ValueError("Worker count must be at least 1")
 
@@ -15,6 +29,10 @@ class WorkerManager:
         self.workers = {}
         self.lock = Lock()
         self.killed_workers = set()
+        self.event_dir = event_dir
+        self.run_id = run_id
+        self.events = events or EventRecorder("worker_manager")
+        self.reported_exits = set()
 
     def run(self):
         """
@@ -34,11 +52,12 @@ class WorkerManager:
             for index in range(self.worker_count):
                 worker_id = f"worker_{index + 1}"
 
-                worker = Worker(worker_id, self.coordinator_url)
-                process = Process(target=worker.run, name=worker_id)
+                process = Process(target=run_worker,
+                                  args=(worker_id, self.coordinator_url, self.event_dir, self.run_id), name=worker_id)
                 process.start()
                 self.workers[worker_id] = process
-                print(f"Started {worker_id} (PID {process.pid})", flush=True)
+                self.events.record("process.spawned", f"Started {worker_id} (PID {process.pid}).",
+                                   process_id=worker_id, process_pid=process.pid, kind="worker")
 
     def wait(self):
         while True:
@@ -73,12 +92,20 @@ class WorkerManager:
         with self.lock:
             workers = {}
             for worker_id, process in self.workers.items():
+                if not process.is_alive():
+                    self._record_exit(worker_id, process)
                 workers[worker_id] = {
                     "pid": process.pid,
                     "alive": process.is_alive(),
                     "exit_code": process.exitcode,
                 }
             return workers
+
+    def _record_exit(self, worker_id, process):
+        if process.pid not in self.reported_exits:
+            self.reported_exits.add(process.pid)
+            self.events.record("process.exit_observed", f"Observed {worker_id} exit with code {process.exitcode}.",
+                               process_id=worker_id, process_pid=process.pid, exit_code=process.exitcode, kind="worker")
 
     def kill(self, worker_id):
         with self.lock:
@@ -87,8 +114,10 @@ class WorkerManager:
             process = self.workers[worker_id]
             if not process.is_alive():
                 return False
+            self.events.record("process.kill_requested", f"Killing {worker_id}.", process_id=worker_id, process_pid=process.pid)
             process.terminate()
             process.join()
+            self._record_exit(worker_id, process)
             self.killed_workers.add(worker_id)
             return True
 
@@ -101,10 +130,13 @@ class WorkerManager:
                 return False
             process.join()
 
-            worker = Worker(worker_id, self.coordinator_url)
-            new_process = Process(target=worker.run, name=worker_id)
+            self._record_exit(worker_id, process)
+            self.events.record("process.restart_requested", f"Restarting {worker_id}.", process_id=worker_id)
+            new_process = Process(target=run_worker,
+                                  args=(worker_id, self.coordinator_url, self.event_dir, self.run_id), name=worker_id)
             new_process.start()
             self.workers[worker_id] = new_process
             self.killed_workers.discard(worker_id)
-            print(f"Restarted {worker_id} (PID {new_process.pid})", flush=True)
+            self.events.record("process.spawned", f"Restarted {worker_id} (PID {new_process.pid}).",
+                               process_id=worker_id, process_pid=new_process.pid, kind="worker")
             return True

@@ -19,6 +19,10 @@ assignments, results and retries survive a coordinator restart. Once every tile
 is completed, I can view or download the final PNG from the Raft leader.
 Building the live dashboard is still pending.
 
+I now record structured events from the coordinators, workers and process
+controls. I can follow messages, acknowledgements, committed commands, task
+results and restarts through the same event format.
+
 ## How do I run it?
 
 From the project folder, with my virtual environment activated, I run:
@@ -39,7 +43,7 @@ I change the settings in the `main(...)` call at the bottom of `main.py`:
 - `worker_count=3` starts three workers.
 - `port=8080` is the control server port for either mode.
 
-I open `http://127.0.0.1:8080/docs` to see the kill, restart and status endpoints.
+I open `http://127.0.0.1:8080/docs` to see the kill, restart, status and event endpoints.
 These controls run separately from the coordinators, so killing the leader does
 not stop the controls or the surviving processes. Each server needs a free port.
 
@@ -57,6 +61,45 @@ While waiting, it checks again after 2, 4, 8, then at most 10 seconds. Finding w
 resets that delay. Task requests still confirm the leader through Raft, so they
 still add `SYNC_QUEUE` entries, but idle workers add far fewer of them. Existing
 SQLite logs are kept; this change does not compact or delete them.
+
+## How do I read the events?
+
+Starting `python main.py` creates a new run folder under `data/events/`.
+Each coordinator, worker and the manager writes its own JSONL files there.
+One line is one event, with a clear message and fields such as the node, term,
+task, attempt and message ID. `run.json` saves the launch settings.
+
+I can read events through the controls server:
+
+```powershell
+$page = Invoke-RestMethod "http://127.0.0.1:8080/events?after=0&limit=100"
+$page.events | Select-Object timestamp, node_id, event_type, message | Format-Table -Wrap
+$cursor = $page.next_cursor
+$nextPage = Invoke-RestMethod "http://127.0.0.1:8080/events?after=$cursor&limit=100"
+```
+
+I use each response's `next_cursor` to get only later events. If `has_more` is
+true, more saved events are waiting to be read. The cursor belongs to that run;
+I start from zero after starting a new cluster. Reading events adds no Raft commands.
+
+The terminal shows important changes. The files also contain successful HTTP
+traffic and idle heartbeats for the future dashboard. A successful HTTP request,
+a follower saving an entry, and Raft committing that entry are separate events.
+Timeouts mean delivery is uncertain; they are not reported as proven message drops.
+
+The recorder uses a bounded background queue and rotates its files. Forced kills
+can lose the buffered tail; overflow produces a `recording.gap` event, and the
+API's `gap` flag reports unavailable history. These diagnostic files are separate
+from the SQLite state used for Raft recovery. They currently collect processes
+running on this computer. The dashboard and network fault injection are still pending.
+
+I explain the class, fields, event flow and limits in [the event guide](docs/EVENTS.md).
+I test the recorder and a real cluster with:
+
+```powershell
+python -m Tests.test_events
+python -m Tests.test_events_cluster
+```
 
 ## How do I kill and restart a node?
 
@@ -276,9 +319,10 @@ are no lease renewals yet, so I choose a timeout longer than normal tile work.
 The retry limit is saved with the job. Old saved assignments without a deadline
 are treated as expired and recovered through a committed expiration command.
 
-Workers check `GET /jobs/status` before stopping. It confirms the queue through
-a majority and returns `finished: true` when a job exists and every task is
-completed or failed. Before a job is submitted, workers wait. `/status` remains
+The empty-task response confirms the queue through a majority and returns
+`finished: true` when a job exists and every task is completed or failed.
+Workers use that response before stopping. Before a job is submitted, workers
+wait. `GET /jobs/status` is also available for manual checks. `/status` remains
 a local diagnostic view and can be behind on followers.
 
 I can run the completion and recovery tests with:
@@ -397,6 +441,7 @@ I keep the coordination mode separate from the HTTP server and the rendering cod
 | `main.py` | Holds the settings and starts the control server. |
 | `cluster/manager.py` | Starts, kills and restarts coordinator and worker processes. |
 | `cluster/server.py` | Connects the control HTTP endpoints to the manager. |
+| `events/` | Records structured events, correlates HTTP messages and supplies the incremental event feed. |
 | `coordinator/server.py` | Builds the HTTP application with `create_app(protocol)` and passes requests to that mode. |
 | `protocols/single_coordinator.py` | Implements the current baseline: one local queue, FIFO assignments, status tracking and result checks. |
 | `protocols/raft_coordinator.py` | Commits queue operations, validates results and recovers timed-out assignments. |

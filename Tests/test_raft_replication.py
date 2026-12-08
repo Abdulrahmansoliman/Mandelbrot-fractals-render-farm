@@ -72,7 +72,7 @@ def test_transport_log_summary():
         node_id="node_1", current_term=2, prefix_length=0,
         prefix_term=0, leader_commit=0, suffix=[],
     )
-    with patch("protocols.Raft.transport.log_event") as log, patch(
+    with patch.object(transport.events, "record") as log, patch(
         "protocols.Raft.transport.time.monotonic", side_effect=[0, 1, 2, 6],
     ):
         for _ in range(4):
@@ -80,7 +80,7 @@ def test_transport_log_summary():
         assert log.call_count == 2
         assert "4 failed sends" in log.call_args.args[1]
         transport.report_send("node_2", message)
-        assert "recovered after 4 failed sends" in log.call_args.args[1]
+        assert "replies resumed after 4 failed sends" in log.call_args.args[1]
         transport.report_send("node_2", message)
         assert log.call_count == 3
         assert transport.failures == {}

@@ -4,7 +4,6 @@ import time
 from copy import deepcopy
 
 from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
-from event_log import log_event
 from renderer.image_assembler import ImageAssembler
 from task.errors import InvalidResultError, TaskNotFoundError
 from task.task import Task
@@ -26,6 +25,8 @@ class RaftCoordinator:
         self.commit_timeout = commit_timeout
         self.task_timeout = task_timeout
         self.job = None
+        self.job_id = None
+        self.job_terminal_recorded = False
         self.queue = Task(max_attempts)
         self.applied_length = 0
         self.request_lock = asyncio.Lock()
@@ -51,6 +52,8 @@ class RaftCoordinator:
         node = self.raft_node
         if node.current_role != "Leader":
             raise ValueError("Only the leader can submit commands")
+        node.events.record("command.submission_started", f"Submitting {command['type']} through Raft.", level="DEBUG",
+                           command_type=command["type"], task_id=command.get("task_id"), attempt=command.get("attempt"))
 
         try:
             async with asyncio.timeout(self.commit_timeout):
@@ -79,18 +82,21 @@ class RaftCoordinator:
 
                     await asyncio.sleep(0.05)
         except TimeoutError as error:
+            node.events.record("command.commit_timeout", f"Commitment of {command['type']} is still uncertain after the timeout.",
+                               level="WARNING", command_type=command["type"], task_id=command.get("task_id"))
             raise TimeoutError(
                 "Timed out waiting for Raft commitment; the command may still commit"
             ) from error
 
-    def apply_committed_entries(self):
+    def apply_committed_entries(self, replay=False):
         while self.applied_length < self.raft_node.commit_length:
-            command = self.raft_node.logs[self.applied_length]["msg"]
+            entry = self.raft_node.logs[self.applied_length]
+            command = entry["msg"]
             if isinstance(command, dict) and command.get("type") in QUEUE_COMMANDS:
-                self.apply_command(command)
+                self.apply_command(command, replay=replay, log_index=self.applied_length, entry_term=entry["term"])
             self.applied_length += 1
 
-    def apply_command(self, command):
+    def apply_command(self, command, replay=False, log_index=None, entry_term=None):
         command_type = command["type"]
 
         if command_type == "CREATE_JOB":
@@ -101,6 +107,7 @@ class RaftCoordinator:
             self.queue.add_task(tiles)
             self.queue.max_attempts = command.get("max_attempts", 3)
             self.job = job
+            self.job_id = f"{entry_term}:{log_index}"
 
         elif command_type == "SYNC_QUEUE":
             return
@@ -149,7 +156,24 @@ class RaftCoordinator:
                 f"{command_type}: task {command['task_id']}, worker {command['worker_id']}, "
                 f"attempt {command['attempt']} -> {record['status']}"
             )
-        log_event(self.raft_node.node_id, f"{self.raft_node.current_role} applied committed command to local queue: {detail}")
+        action = "Restored" if replay else "Applied committed command"
+        self.raft_node.events.record("queue.command_applied", f"{action}: {detail}.", level="DEBUG" if replay else "INFO",
+                                     command_type=command_type, job_id=self.job_id, log_index=log_index,
+                                     entry_term=entry_term, term=self.raft_node.current_term,
+                                     task_id=command.get("task_id"), worker_id=command.get("worker_id"),
+                                     attempt=command.get("attempt"), replay=replay,
+                                     role=self.raft_node.current_role,
+                                     job=self.job if command_type == "CREATE_JOB" else None,
+                                     task_status=None if command_type == "CREATE_JOB" else record["status"])
+        if not self.job_terminal_recorded and self.queue.tasks and all(
+            record["status"] in ("COMPLETED", "FAILED") for record in self.queue.tasks.values()
+        ):
+            self.job_terminal_recorded = True
+            failed = sum(record["status"] == "FAILED" for record in self.queue.tasks.values())
+            self.raft_node.events.record("job.finished", f"Job finished: {len(self.queue.tasks) - failed} completed, {failed} failed.",
+                                         level="DEBUG" if replay else "INFO", job_id=self.job_id, replay=replay,
+                                         role=self.raft_node.current_role, failed_count=failed,
+                                         completed_count=len(self.queue.tasks) - failed, log_index=log_index)
 
     async def request_task(self, worker_id):
         if not isinstance(worker_id, str) or not worker_id.strip():
@@ -185,6 +209,9 @@ class RaftCoordinator:
                 status = "assigned"
 
             record = self.queue.tasks[task["task_id"]]
+            self.raft_node.events.record("task.assignment_returned", f"Returning task {task['task_id']} to {worker_id}, attempt {record['attempts']}.",
+                                         job_id=self.job_id, task_id=task["task_id"], worker_id=worker_id,
+                                         attempt=record["attempts"], assignment_status=status)
             return {
                 "status": status,
                 "task": deepcopy(task),
@@ -209,9 +236,14 @@ class RaftCoordinator:
                 self._validate_result(record["task"], result)
                 if record["result"] != result:
                     raise InvalidResultError("This attempt already completed with a different result")
+                self.raft_node.events.record("task.completion_duplicate", f"Task {task_id}, attempt {attempt}, was already completed; confirming the retry.",
+                                             job_id=self.job_id, task_id=task_id, worker_id=worker_id, attempt=attempt)
                 return {"accepted": True, "status": "already_completed"}
 
             if not self._matches_assignment(record, worker_id, attempt):
+                self.raft_node.events.record("task.completion_rejected", f"Rejected obsolete assignment for task {task_id}, attempt {attempt}.",
+                                             job_id=self.job_id, task_id=task_id, worker_id=worker_id, attempt=attempt,
+                                             reason="stale_assignment")
                 return {"accepted": False, "reason": "stale_assignment"}
 
             self._validate_result(record["task"], result)

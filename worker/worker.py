@@ -1,15 +1,18 @@
 import random
 import time
+from uuid import uuid4
 
 import requests
 
-from event_log import log_event
+from events import EventRecorder
+from events.context import new_message_headers, trace_from_headers
 from renderer.mandelbrot import MandelbrotRenderer
 
 
 class Worker:
-    def __init__(self, worker_id, coordinator_url):
+    def __init__(self, worker_id, coordinator_url, events=None):
         self.id = worker_id
+        self.events = events or EventRecorder(worker_id)
         if isinstance(coordinator_url, str):
             self.raft = False
             urls = [coordinator_url]
@@ -38,6 +41,7 @@ class Worker:
     def _request_with_retry(self, method, path, payload=None):
         retry_delay = 1
         failed_requests = 0
+        operation_id = uuid4().hex
         with requests.Session() as client:
             client.trust_env = False
             while True:
@@ -52,13 +56,23 @@ class Worker:
                     if url in tried_urls:
                         continue
                     tried_urls.add(url)
+                    headers = new_message_headers(operation_id)
+                    fields = trace_from_headers(headers)
+                    fields.update(sender=self.id, receiver=url, method=method, path=path)
+                    if payload:
+                        fields.update(task_id=payload.get("task_id"), attempt=payload.get("attempt"))
+                    self.events.record("network.send_started", f"Sending {method} {path} to {url}.", level="DEBUG", **fields)
+                    started = time.monotonic()
                     try:
-                        response = client.request(method, f"{url}{path}", json=payload, timeout=(2, 15))
+                        response = client.request(method, f"{url}{path}", json=payload, headers=headers, timeout=(2, 15))
                     except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
                         failed_requests += 1
-                        if failed_requests == 1:
-                            log_event(self.id, f"No confirmed reply from {url}{path}; trying the coordinators again")
+                        self.events.record("network.send_failed", f"No confirmed reply from {url}{path}; delivery is uncertain. Retrying.",
+                                           level="WARNING" if failed_requests == 1 else "DEBUG", delivery="uncertain", **fields)
                         continue
+                    self.events.record("network.http_response", f"Received HTTP {response.status_code} from {url}{path}.",
+                                       level="DEBUG", http_status=response.status_code,
+                                       duration_ms=round((time.monotonic() - started) * 1000, 3), **fields)
                     if response.status_code in (502, 503, 504):
                         failed_requests += 1
                         leader_url = None
@@ -74,9 +88,11 @@ class Worker:
                     response.raise_for_status()
                     self.coordinator_url = url
                     if failed_requests:
-                        log_event(self.id, f"Request recovered: {path} via {url} after {failed_requests} failed requests")
+                        self.events.record("worker.request_recovered", f"Request recovered: {path} via {url} after {failed_requests} failed requests.",
+                                           failed_requests=failed_requests, **fields)
                     return response.json()
-                log_event(self.id, f"Coordinators unavailable; retrying {path} in up to {retry_delay}s")
+                self.events.record("worker.retry_wait", f"Coordinators unavailable; retrying {path} in up to {retry_delay}s.",
+                                   operation_id=operation_id, path=path, delay_seconds=retry_delay)
                 pause = random.uniform(retry_delay * 0.8, retry_delay)
                 time.sleep(pause)
                 retry_delay = min(retry_delay * 2, 5)
@@ -91,7 +107,8 @@ class Worker:
 
         if self.assigned_task is not None:
             self.attempt = assignment["attempt"]
-            log_event(self.id, f"Received task {self.assigned_task['task_id']}, attempt {self.attempt}")
+            self.events.record("task.assignment_received", f"Received task {self.assigned_task['task_id']}, attempt {self.attempt}.",
+                               task_id=self.assigned_task["task_id"], attempt=self.attempt, coordinator_url=self.coordinator_url)
             job = assignment["job"]
             if job != self.job:
                 self.job = job
@@ -116,7 +133,8 @@ class Worker:
         }
         completion = self._request_with_retry("POST", "/tasks/complete", payload)
         if completion.get("status") == "already_completed":
-            log_event(self.id, f"Task {payload['task_id']} was already committed; retry confirmed it without completing it twice")
+            self.events.record("task.completion_duplicate_confirmed", f"Task {payload['task_id']} was already committed; retry confirmed it without completing it twice.",
+                               task_id=payload["task_id"], attempt=self.attempt)
         return completion["accepted"]
 
     def run_once(self):
@@ -125,12 +143,21 @@ class Worker:
         if task is None:
             return False
 
+        started = time.monotonic()
+        self.events.record("task.render_started", f"Rendering task {task['task_id']}, attempt {self.attempt}.",
+                           task_id=task["task_id"], attempt=self.attempt)
         result = self.render()
+        self.events.record("task.render_finished", f"Finished calculating task {task['task_id']}; submitting its result.",
+                           task_id=task["task_id"], attempt=self.attempt,
+                           duration_ms=round((time.monotonic() - started) * 1000, 3),
+                           rows=len(result), columns=len(result[0]) if result else 0)
 
         if self.submit_result(result):
-            log_event(self.id, f"Completed task {task['task_id']}, attempt {self.attempt}; coordinator confirmed acceptance")
+            self.events.record("task.completion_confirmed", f"Completed task {task['task_id']}, attempt {self.attempt}; coordinator confirmed acceptance.",
+                               task_id=task["task_id"], attempt=self.attempt)
         else:
-            log_event(self.id, f"The coordinator did not accept the result from task {task['task_id']}, attempt {self.attempt}")
+            self.events.record("task.result_rejected", f"The coordinator did not accept the result from task {task['task_id']}, attempt {self.attempt}.",
+                               task_id=task["task_id"], attempt=self.attempt)
         return True
 
     def run(self):
@@ -155,13 +182,13 @@ class Worker:
 
             if finished:
                 if failed_count > 0:
-                    log_event(self.id, f"Job finished with {failed_count} failed tasks")
+                    self.events.record("worker.job_finished", f"Job finished with {failed_count} failed tasks.", failed_count=failed_count)
                 else:
-                    log_event(self.id, "All tasks completed; stopping this worker")
+                    self.events.record("worker.job_finished", "All tasks completed; stopping this worker.", failed_count=0)
                 return
 
             if not waiting:
-                log_event(self.id, "No task available right now; waiting for work or job completion")
+                self.events.record("worker.waiting", "No task available right now; waiting for work or job completion.")
                 waiting = True
             time.sleep(idle_delay)
             idle_delay = min(idle_delay * 2, 10)

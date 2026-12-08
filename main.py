@@ -40,6 +40,7 @@ def main(
         mode=mode,
         job=job,
         task_timeout=task_timeout,
+        events_root=database_dir.parent / "events",
     )
     app = create_app(manager)
 

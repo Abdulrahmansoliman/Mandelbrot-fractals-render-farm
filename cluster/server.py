@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 
 
 def create_app(manager):
@@ -13,6 +13,13 @@ def create_app(manager):
             manager.stop()
 
     app = FastAPI(lifespan=lifespan)
+
+    @app.get("/events")
+    def get_events(after: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=500)):
+        try:
+            return manager.get_events(after, limit)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/cluster/status")
     def get_status():

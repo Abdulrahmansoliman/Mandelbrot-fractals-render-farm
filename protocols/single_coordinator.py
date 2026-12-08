@@ -4,6 +4,7 @@ import time
 from task.errors import InvalidResultError, TaskNotFoundError
 from task.task import Task
 from tile_generator.tile_generator import TileGenerator
+from events import EventRecorder
 
 
 class SingleCoordinator:
@@ -16,6 +17,7 @@ class SingleCoordinator:
         self.lock = Lock()
         self.task_timeout = task_timeout
         self.deadlines = {}
+        self.events = EventRecorder("single_coordinator")
 
     def expire_tasks(self):
         with self.lock:
@@ -25,9 +27,13 @@ class SingleCoordinator:
         now = time.monotonic()
         for task_id, deadline in list(self.deadlines.items()):
             if now >= deadline:
+                record = self.queue.tasks[task_id]
+                worker_id = record["worker_id"]
                 self.queue.retry_task(task_id)
                 del self.deadlines[task_id]
-                print(f"Task {task_id} timed out: {self.queue.tasks[task_id]['status']}", flush=True)
+                self.events.record("queue.command_applied", f"Task {task_id} timed out: {record['status']}.",
+                                   protocol="single", command_type="EXPIRE_TASK", task_id=task_id,
+                                   worker_id=worker_id, attempt=record["attempts"], task_status=record["status"], replay=False)
 
     def get_status(self):
         with self.lock:
@@ -58,8 +64,13 @@ class SingleCoordinator:
                 task = self.queue.assign_task(worker_id)
                 self.deadlines[task["task_id"]] = time.monotonic() + self.task_timeout
                 status = "assigned"
+                self.events.record("queue.command_applied", f"Assigned task {task['task_id']} to {worker_id}.",
+                                   protocol="single", command_type="ASSIGN_TASK", task_id=task["task_id"],
+                                   worker_id=worker_id, attempt=self.queue.tasks[task["task_id"]]["attempts"],
+                                   task_status="RUNNING", replay=False)
 
-            print("Worker", worker_id, "has task", task["task_id"], flush=True)
+            self.events.record("task.assignment_returned", f"Returning task {task['task_id']} to {worker_id}.",
+                               task_id=task["task_id"], worker_id=worker_id, assignment_status=status)
 
             return {
                 "status": status,
@@ -94,4 +105,7 @@ class SingleCoordinator:
             accepted = self.queue.complete_task(task_id, worker_id, result)
             if accepted:
                 self.deadlines.pop(task_id, None)
+                self.events.record("queue.command_applied", f"Accepted completion of task {task_id} from {worker_id}.",
+                                   protocol="single", command_type="COMPLETE_TASK", task_id=task_id,
+                                   worker_id=worker_id, attempt=attempt, task_status="COMPLETED", replay=False)
             return accepted

@@ -5,6 +5,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from task.errors import InvalidResultError, TaskNotFoundError
+from events.context import add_request_tracing
 
 
 class TaskRequest(BaseModel):
@@ -39,6 +40,7 @@ def create_app(protocol, worker_manager=None):
                 worker_manager.stop()
 
     app = FastAPI(lifespan=lifespan)
+    add_request_tracing(app)
 
     @app.get("/health")
     async def health():
@@ -70,10 +72,15 @@ def create_app(protocol, worker_manager=None):
 
     @app.post("/tasks/request")
     def request_task(request: TaskRequest):
+        protocol.events.record("network.message_received", f"Received a task request from {request.worker_id}.",
+                               level="DEBUG", message_type="TaskRequest", sender=request.worker_id)
         return protocol.request_task(request.worker_id)
 
     @app.post("/tasks/complete")
     def complete_task(request: CompletionRequest):
+        protocol.events.record("network.message_received", f"Received result for task {request.task_id} from {request.worker_id}.",
+                               message_type="TaskCompletion", sender=request.worker_id,
+                               task_id=request.task_id, attempt=request.attempt)
         try:
             accepted = protocol.complete_task(
                 request.task_id,

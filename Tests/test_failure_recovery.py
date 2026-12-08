@@ -9,7 +9,7 @@ import uvicorn
 from coordinator.server import create_app
 from protocols.single_coordinator import SingleCoordinator
 from worker.worker import Worker
-from worker.worker_manager import WorkerManager
+from worker.worker_manager import WorkerManager, run_worker
 
 
 class SlowWorker(Worker):
@@ -22,6 +22,10 @@ class SlowWorker(Worker):
         if self.id == "worker_1":
             time.sleep(30)
         return super().render()
+
+
+def run_slow_worker(worker_id, coordinator_url, event_dir, run_id):
+    SlowWorker(worker_id, coordinator_url).run()
 
 
 def test_recovery(restart=False):
@@ -39,7 +43,7 @@ def test_recovery(restart=False):
         manager = WorkerManager(3, url)
         server = uvicorn.Server(uvicorn.Config(create_app(protocol, manager), log_level="error"))
         thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]})
-        with patch("worker.worker_manager.Worker", SlowWorker):
+        with patch("worker.worker_manager.run_worker", run_slow_worker):
             thread.start()
             try:
                 deadline = time.monotonic() + 25
@@ -65,7 +69,7 @@ def test_recovery(restart=False):
                 assert not manager.workers["worker_1"].is_alive()
                 assert client.post(f"{url}/workers/worker_1/kill", timeout=3).json()["killed"] is False
                 if restart:
-                    with patch("worker.worker_manager.Worker", Worker):
+                    with patch("worker.worker_manager.run_worker", run_worker):
                         response = client.post(f"{url}/workers/worker_1/restart", timeout=5)
                     assert response.json() == {"worker_id": "worker_1", "restarted": True}
                     assert manager.workers["worker_1"] is not old_process

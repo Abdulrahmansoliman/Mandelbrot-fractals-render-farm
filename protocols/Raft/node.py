@@ -3,7 +3,8 @@ import random
 import time
 from copy import deepcopy
 
-from event_log import describe_entries, log_event
+from event_log import describe_entries
+from events import EventRecorder
 from protocols.Raft.message import (
     AppendEntriesMessage,
     AppendEntriesResultMessage,
@@ -22,6 +23,7 @@ class RaftNode:
         if not 0 < election_timeout[0] <= election_timeout[1]:
             raise ValueError("Election timeout must be a positive range in seconds")
         self.node_id = node_id
+        self.events = EventRecorder(node_id)
         self.nodes = dict(nodes)
         self.election_timeout = election_timeout
         self.heartbeat_interval = election_timeout[0] / 3
@@ -29,7 +31,7 @@ class RaftNode:
         self.replication_tasks = {}
         self.on_commit = None
         if transport is None:
-            self.transport = RaftTransport(self.nodes)
+            self.transport = RaftTransport(self.nodes, events=self.events)
         else:
             self.transport = transport
         self.storage = RaftStorage(database_path)
@@ -79,7 +81,8 @@ class RaftNode:
             log_length=len(self.logs),
             last_term=last_term,
         )
-        log_event(self.node_id, f"Candidate in term {self.current_term}")
+        self.events.record("raft.election_started", f"Starting election in term {self.current_term}; voted for myself.",
+                           term=self.current_term, role=self.current_role)
         await self.transport.broadcast(message)
         if self.current_term == next_term and self.current_role == "Candidate":
             self.reset_election_timer()
@@ -93,6 +96,7 @@ class RaftNode:
             self.current_leader = None
             self.voted_for = None
             self.votes_received = set()
+            self.events.record("raft.stepped_down", f"Following a newer term: {candidate_term}.", term=candidate_term)
 
         last_term = 0
         if self.logs:
@@ -119,7 +123,8 @@ class RaftNode:
             current_term=self.current_term,
             vote_granted=vote_granted,
         )
-        log_event(self.node_id, f"Vote for {candidate_id} in term {self.current_term}: {vote_granted}")
+        self.events.record("raft.vote_decided", f"Vote for {candidate_id} in term {self.current_term}: {vote_granted}.",
+                           term=self.current_term, candidate_id=candidate_id, vote_granted=vote_granted)
         await asyncio.to_thread(self.transport.send, candidate_id, message)
         return message
 
@@ -135,6 +140,7 @@ class RaftNode:
             self.voted_for = None
             self.votes_received = set()
             self.reset_election_timer()
+            self.events.record("raft.stepped_down", f"Vote response revealed newer term {term}; becoming follower.", term=term)
             return
 
         if self.current_role != "Candidate":
@@ -143,6 +149,8 @@ class RaftNode:
             return
 
         self.votes_received.add(voter_id)
+        self.events.record("raft.vote_counted", f"Counted vote from {voter_id} in term {term}.",
+                           level="DEBUG", term=term, sender=voter_id, vote_count=len(self.votes_received))
         majority = len(self.nodes) // 2 + 1
         if len(self.votes_received) < majority:
             return
@@ -155,7 +163,8 @@ class RaftNode:
             if follower != self.node_id:
                 self.sent_length[follower] = len(self.logs)
                 self.acked_length[follower] = 0
-        log_event(self.node_id, f"Leader in term {self.current_term}; votes={sorted(self.votes_received)}")
+        self.events.record("raft.leader_elected", f"Became leader in term {self.current_term} with {len(self.votes_received)} votes.",
+                           term=self.current_term, voters=sorted(self.votes_received), role=self.current_role)
         self.replication_deadline = 0
 
     async def receive_log_request(self, leader_id, term, prefix_length, prefix_term, leader_commit, suffix):
@@ -167,7 +176,8 @@ class RaftNode:
 
         if term == self.current_term:
             if self.current_role != "Follower" or self.current_leader != leader_id:
-                log_event(self.node_id, f"Following leader {leader_id} in term {term}")
+                self.events.record("raft.leader_followed", f"Following leader {leader_id} in term {term}.",
+                                   leader_id=leader_id, term=term)
             self.current_role = "Follower"
             self.current_leader = leader_id
             self.votes_received = set()
@@ -205,17 +215,17 @@ class RaftNode:
         )
         received = describe_entries(suffix, prefix_length)
         committed = describe_entries(self.logs[previous_commit:self.commit_length], previous_commit)
-        if success and (received or committed):
-            log_event(
-                f"{self.node_id} -> {leader_id}",
-                f"Sending ACK: saved through log[{ack - 1}] (ack={ack}); local commit_length={self.commit_length} (term {self.current_term})",
+        if success:
+            self.events.record(
+                "raft.ack_prepared", f"Acknowledging {ack} saved entries to {leader_id}; commit_length={self.commit_length}.",
+                level="INFO" if received or committed else "DEBUG", receiver=leader_id, term=self.current_term,
+                ack=ack, commit_length=self.commit_length,
             )
         elif not success:
-            log_event(
-                f"{self.node_id} -> {leader_id}",
-                f"Rejecting AppendEntries: received term={term}, local term={self.current_term}, "
-                f"prefix_length={prefix_length}, local log_length={len(self.logs)}, "
-                f"conflict_index={conflict_index}, conflict_term={conflict_term}",
+            self.events.record(
+                "raft.prefix_rejected", f"Rejected log request from {leader_id}: term or log prefix does not match.",
+                sender=leader_id, term=self.current_term, received_term=term, prefix_length=prefix_length,
+                log_length=len(self.logs), conflict_index=conflict_index, conflict_term=conflict_term,
             )
         await asyncio.to_thread(self.transport.send, leader_id, message)
         return message
@@ -233,6 +243,7 @@ class RaftNode:
             self.voted_for = None
             self.votes_received = set()
             self.reset_election_timer()
+            self.events.record("raft.stepped_down", f"Log response revealed newer term {term}; becoming follower.", term=term)
             return
 
         if term != self.current_term or self.current_role != "Leader":
@@ -244,8 +255,9 @@ class RaftNode:
                 self.sent_length[follower_id] = max(self.sent_length[follower_id], ack)
                 self.acked_length[follower_id] = ack
                 acknowledged = describe_entries(self.logs[previous_ack:ack], previous_ack)
-                if acknowledged:
-                    log_event(self.node_id, f"Received ACK from {follower_id}: ack={ack}; saved {acknowledged}")
+                self.events.record("raft.ack_received", f"{follower_id} confirmed saving {ack} log entries.",
+                                   level="INFO" if acknowledged else "DEBUG", sender=follower_id,
+                                   term=term, ack=ack, previous_ack=previous_ack)
                 self.commit_log_entries()
             return
 
@@ -266,7 +278,8 @@ class RaftNode:
         if next_prefix < self.acked_length[follower_id]:
             next_prefix = self.acked_length[follower_id]
         self.sent_length[follower_id] = next_prefix
-        log_event(self.node_id, f"{follower_id} rejected the log prefix; retrying from log[{next_prefix}] instead of log[{prefix_length}]")
+        self.events.record("raft.replication_retry", f"Retrying {follower_id} from log[{next_prefix}] instead of log[{prefix_length}].",
+                           receiver=follower_id, term=term, prefix_length=next_prefix, previous_prefix=prefix_length)
         self.replication_deadline = 0
 
     def commit_log_entries(self):
@@ -295,15 +308,15 @@ class RaftNode:
             messages.append(deepcopy(entry["msg"]))
         self.storage.save_state(self.current_term, self.voted_for, self.logs, commit_length)
         committed = describe_entries(self.logs[self.commit_length:commit_length], self.commit_length)
+        previous_commit = self.commit_length
         self.commit_length = commit_length
         self.delivered_messages.extend(messages)
         self.replication_deadline = 0
-        if committed:
-            voters = []
-            for node_id in self.nodes:
-                if self.acked_length.get(node_id, 0) >= commit_length:
-                    voters.append(node_id)
-            log_event(self.node_id, f"Majority {len(voters)}/{len(self.nodes)} ({', '.join(voters)}); committed {committed}; commit_length={commit_length}")
+        voters = [node_id for node_id in self.nodes if self.acked_length.get(node_id, 0) >= commit_length]
+        self.events.record("raft.entries_committed",
+                           f"Majority {len(voters)}/{len(self.nodes)}; committed log[{previous_commit}] through log[{commit_length - 1}]; commit_length={commit_length}.",
+                           level="INFO" if committed else "DEBUG", term=self.current_term, role=self.current_role,
+                           log_start=previous_commit, log_end=commit_length, commit_length=commit_length, voters=voters)
         if self.on_commit is not None:
             self.on_commit()
 
@@ -336,14 +349,21 @@ class RaftNode:
             self.storage.save_state(self.current_term, self.voted_for, logs, commit_length)
 
         received = describe_entries(suffix, prefix_length)
-        if logs != self.logs and received:
-            log_event(self.node_id, f"Received from {self.current_leader}: saved {received} to SQLite; log_length={len(logs)}")
+        if logs != self.logs:
+            self.events.record("raft.log_saved", f"Saved {received or 'log update'} from {self.current_leader} to SQLite; log_length={len(logs)}.",
+                               level="INFO" if received else "DEBUG", sender=self.current_leader, term=self.current_term,
+                               log_start=prefix_length, log_end=received_length, log_length=len(logs))
         committed = describe_entries(logs[self.commit_length:commit_length], self.commit_length)
+        previous_commit = self.commit_length
         self.logs = logs
         self.commit_length = commit_length
         self.delivered_messages.extend(messages)
-        if committed:
-            log_event(self.node_id, f"Leader {self.current_leader} announced commit_length={leader_commit}; committed {committed}; local commit_length={commit_length}")
+        if previous_commit < commit_length:
+            self.events.record("raft.entries_committed",
+                               f"Leader {self.current_leader} confirmed commitment; commit_length={commit_length}.",
+                               level="INFO" if committed else "DEBUG", term=self.current_term, role=self.current_role,
+                               leader_id=self.current_leader, log_start=previous_commit, log_end=commit_length,
+                               commit_length=commit_length)
         if messages and self.on_commit is not None:
             self.on_commit()
 
@@ -364,8 +384,10 @@ class RaftNode:
             self.logs = logs
             self.acked_length[self.node_id] = len(self.logs)
             appended = describe_entries([entry], len(self.logs) - 1)
-            if appended:
-                log_event(self.node_id, f"Appended to SQLite: {appended} (term {self.current_term})")
+            self.events.record("raft.log_saved", f"Appended {appended or f'log[{len(logs) - 1}]'} to SQLite in term {self.current_term}.",
+                               level="INFO" if appended else "DEBUG", term=self.current_term,
+                               log_start=len(logs) - 1, log_end=len(logs), log_length=len(logs),
+                               command_type=msg.get("type") if isinstance(msg, dict) else "message")
             self.commit_log_entries()
             result = {
                 "leader_id": self.node_id,
@@ -402,7 +424,9 @@ class RaftNode:
         committed = describe_entries(self.logs[previous_commit:self.commit_length], previous_commit)
         if report != previous and (entries or committed):
             detail = entries or "commit update"
-            log_event(f"{self.node_id} -> {follower_id}", f"Sending AppendEntries: {detail}; leader_commit={self.commit_length} (term {self.current_term})")
+            self.events.record("raft.replication_prepared", f"Preparing replication to {follower_id}: {detail}.",
+                               receiver=follower_id, term=self.current_term, prefix_length=prefix_length,
+                               entry_count=len(message.suffix), leader_commit=self.commit_length)
         self.last_replication_report[follower_id] = report
         sent = await asyncio.to_thread(self.transport.send, follower_id, message)
         if sent and self.current_role == "Leader":
@@ -429,7 +453,7 @@ class RaftNode:
 
     def replication_finished(self, task):
         if not task.cancelled() and task.exception() is not None:
-            log_event(self.node_id, f"Replication error: {task.exception()}")
+            self.events.record("raft.replication_error", f"Replication error: {task.exception()}", level="ERROR")
 
     async def finish_replication(self):
         await asyncio.gather(*self.replication_tasks.values(), return_exceptions=True)

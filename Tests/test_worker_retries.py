@@ -21,6 +21,7 @@ def test_result_survives_retries():
     worker.request_task = Mock(return_value=worker.assigned_task)
     worker.render = Mock(return_value=[[1, None]])
     bodies = []
+    traces = []
     replies = iter([
         requests.ReadTimeout("completion reply was lost"),
         response(503, {"detail": {"leader_url": "http://node3"}}),
@@ -30,8 +31,9 @@ def test_result_survives_retries():
         response(200, {"accepted": True, "status": "already_completed"}),
     ])
 
-    def request(method, url, json, timeout):
+    def request(method, url, json, timeout, headers):
         bodies.append(deepcopy(json))
+        traces.append(headers.copy())
         reply = next(replies)
         if isinstance(reply, Exception):
             raise reply
@@ -43,6 +45,8 @@ def test_result_survives_retries():
     worker.render.assert_called_once()
     worker.request_task.assert_called_once()
     assert len(bodies) == 6
+    assert len({trace["X-Message-ID"] for trace in traces}) == 6
+    assert len({trace["X-Operation-ID"] for trace in traces}) == 1
     assert all(body == {"task_id": 7, "worker_id": "worker_1", "attempt": 2, "result": [[1, None]]} for body in bodies)
     assert worker.coordinator_url == "http://node3"
     assert sleep.call_count == 1
@@ -116,12 +120,12 @@ def test_idle_backoff_and_reset():
         {"task": None, "finished": True, "failed_count": 1},
     ])
     worker.render = Mock(return_value=[[1, None], [0, 2]])
-    with patch("worker.worker.time.sleep") as sleep, patch("worker.worker.log_event") as log:
+    with patch("worker.worker.time.sleep") as sleep, patch.object(worker.events, "record") as log:
         worker.run()
     assert [call.args[0] for call in sleep.call_args_list] == [2, 4, 8, 10, 10, 2]
     worker.render.assert_called_once()
     assert all(call.args[1] != "/jobs/status" for call in worker._request_with_retry.call_args_list)
-    log.assert_any_call("worker_1", "Job finished with 1 failed tasks")
+    log.assert_any_call("worker.job_finished", "Job finished with 1 failed tasks.", failed_count=1)
     print("Idle polling backs off to 10 seconds, resets after work, and reports terminal failures!")
 
 

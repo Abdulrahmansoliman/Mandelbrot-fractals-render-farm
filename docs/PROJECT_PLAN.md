@@ -26,7 +26,8 @@ Every node rebuilds its queue from committed SQLite history. Workers find the
 leader and retry uncertain requests without recalculating the result. A test
 covers a lost completion reply, worker and leader crashes, and restart recovery.
 One launcher now starts either mode with workers and independent kill/restart
-controls. Full image output, the live dashboard and wider network chaos experiments remain.
+controls. Full image output and structured event recording now work. The live
+dashboard and wider network chaos experiments remain.
 
 ## 1. Connect Raft to the task queue
 
@@ -79,12 +80,14 @@ one node does not automatically stop the rest of the experiment.
 
 ## 4. Finish job submission and image assembly
 
-- [ ] Accept and validate job settings through an API, then a form in the dashboard.
-- [ ] Give each job an identity so its tiles and results cannot mix with another job.
-- [ ] Assemble accepted tile results into their correct image positions.
-- [ ] Convert iteration counts into colors and save a PNG.
-- [ ] Show completed, still-running, and failed job outcomes clearly.
-- [ ] Rebuild the final image from committed results after leader recovery.
+- [x] Accept and validate job settings through the API.
+- [ ] Add a job form to the dashboard.
+- [x] Limit the cluster to one job and identify its committed creation entry in events.
+- [ ] Support multiple jobs with identities in task/result APIs.
+- [x] Assemble accepted tile results into their correct image positions.
+- [x] Convert iteration counts into colors and provide a PNG for download.
+- [x] Report completed, still-running and failed job outcomes through the API.
+- [x] Rebuild the final image from committed results after leader recovery.
 
 For the first version, I will use small jobs and replicate the tile results in
 the log. I can move large results to separate durable storage later.
@@ -94,13 +97,19 @@ misplaced tiles, including after a worker or leader failure.
 
 ## 5. Record events for visualization and statistics
 
-- [ ] Record message sends, receives, injected drops, delays, and timeouts.
-- [ ] Record elections, leader changes, node stops, and node restarts.
-- [ ] Record task assignments, retries, accepted completions, and job completion.
-- [ ] Include timestamps, sender, receiver, message type, term, and task ID where relevant.
-- [ ] Give events enough identifiers to connect a send with its response or failure.
-- [ ] Keep HTTP success, replication acknowledgment, and commitment distinct.
-- [ ] Save experiment configuration and events so results can be reviewed later.
+- [x] Record message sends, receives, HTTP outcomes and timeouts.
+- [ ] Record injected drops and delays when fault injection is implemented.
+- [x] Record elections, leader changes, node stops and node restarts.
+- [x] Record task assignments, retries, accepted completions and job completion.
+- [x] Include timestamps, sender, receiver, message type, term and task ID where relevant.
+- [x] Give events enough identifiers to connect a send with its response or failure.
+- [x] Keep HTTP success, replication acknowledgment and commitment distinct.
+- [x] Save launch configuration, submitted job settings and rotating event files.
+- [x] Expose incremental event pages for the dashboard and mark restored queue history.
+
+The event files are a bounded diagnostic trace, separate from Raft recovery
+storage. Forced kills can lose their buffered tail. See [the event guide](EVENTS.md)
+for fields, API use, collection limits and measurement rules.
 
 **Finished when:** I can explain a failure and its recovery from recorded events,
 including successful communication that is currently silent in the terminal.
@@ -191,5 +200,6 @@ rules need an explicit design.
 
 ## My next coding task
 
-Continue with **step 4: image assembly**. Put the committed tile results in their
-correct positions and save the complete image before expanding the dashboard.
+Continue with **step 6: the live dashboard**. Use the real node status, task state
+and `/events` feed to show message traffic and recovery. Then connect network
+fault injection to the same event format for the chaos demonstration.

@@ -6,7 +6,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictInt
 
 from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
-from event_log import log_event
+from events import EventRecorder
+from events.context import add_request_tracing, message_fields
 from protocols.Raft.message import (
     AppendEntriesMessage,
     AppendEntriesResultMessage,
@@ -29,7 +30,8 @@ class TaskCompletion(WorkerRequest):
     result: list[list[StrictInt | None]]
 
 
-def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5, task_timeout=30, max_attempts=3):
+def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5, task_timeout=30, max_attempts=3,
+               event_dir=None, run_id=None):
     async def check_task_timeouts(coordinator):
         while True:
             await asyncio.sleep(0.5)
@@ -41,6 +43,8 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
     @asynccontextmanager
     async def lifespan(app):
         node = RaftNode(node_id, database_path, nodes, election_timeout)
+        node.events = EventRecorder(node_id, directory=event_dir, run_id=run_id)
+        node.transport.events = node.events
         try:
             coordinator = RaftCoordinator(
                 raft_node=node,
@@ -48,11 +52,14 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 commit_timeout=commit_timeout,
                 task_timeout=task_timeout,
             )
-            coordinator.apply_committed_entries()
+            coordinator.apply_committed_entries(replay=True)
             node.on_commit = coordinator.apply_committed_entries
-            log_event(node_id, f"Started as {node.current_role}; loaded {len(node.logs)} log entries, {node.commit_length} committed, from SQLite")
+            node.events.record("node.state_loaded",
+                               f"Started as follower; restored {len(node.logs)} log entries, {node.commit_length} committed, from SQLite.",
+                               replay=True, term=node.current_term, log_length=len(node.logs), commit_length=node.commit_length)
         except Exception:
             node.close()
+            node.events.close()
             raise
         app.state.node = node
         app.state.coordinator = coordinator
@@ -79,8 +86,11 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                     await election_task
             finally:
                 node.close()
+                node.events.record("node.stopped", "Node stopped normally.")
+                node.events.close()
 
     app = FastAPI(lifespan=lifespan)
+    add_request_tracing(app)
 
     @app.get("/health")
     async def health():
@@ -123,6 +133,8 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
     @app.post("/jobs")
     async def create_job(job: RenderJob):
         node = app.state.node
+        node.events.record("network.message_received", "Received a job submission.",
+                           message_type="CreateJob", receiver=node_id, width=job.width, height=job.height)
         coordinator = app.state.coordinator
         try:
             job_settings = job.model_dump(mode="json")
@@ -143,6 +155,8 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
     @app.post("/tasks/request")
     async def request_task(request: WorkerRequest):
         node = app.state.node
+        node.events.record("network.message_received", f"Received a task request from {request.worker_id}.",
+                           level="DEBUG", message_type="TaskRequest", sender=request.worker_id, receiver=node_id)
         coordinator = app.state.coordinator
         try:
             return await coordinator.request_task(request.worker_id)
@@ -156,6 +170,9 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
     @app.post("/tasks/complete")
     async def complete_task(request: TaskCompletion):
         node = app.state.node
+        node.events.record("network.message_received", f"Received result for task {request.task_id} from {request.worker_id}.",
+                           message_type="TaskCompletion", sender=request.worker_id, receiver=node_id,
+                           task_id=request.task_id, attempt=request.attempt)
         coordinator = app.state.coordinator
         try:
             return await coordinator.complete_task(
@@ -213,6 +230,8 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
 
     @app.post("/raft/broadcast", status_code=202)
     async def broadcast_message(request: BroadcastRequest, forwarded: bool = False):
+        app.state.node.events.record("network.message_received", "Received a broadcast request.",
+                                     level="DEBUG", message_type="Broadcast", receiver=node_id, forwarded=forwarded)
         if isinstance(request.msg, dict) and request.msg.get("type") in QUEUE_COMMANDS:
             raise HTTPException(status_code=400, detail="Queue commands must use the job and task endpoints")
         try:
@@ -225,6 +244,8 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
         node = app.state.node
         if message.node_id not in nodes:
             raise HTTPException(status_code=400, detail="Unknown node ID")
+        node.events.record("network.message_received", f"Received {message.message_type.value} from {message.node_id}.",
+                           level="DEBUG", sender=message.node_id, receiver=node_id, **message_fields(message))
         if isinstance(message, AppendEntriesMessage):
             received_message = message.model_dump(mode="json")
             app.state.received_replications += 1
