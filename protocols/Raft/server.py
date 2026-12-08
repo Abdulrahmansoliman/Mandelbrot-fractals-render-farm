@@ -2,9 +2,10 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictInt
 
-from coordinator.job import JobAlreadyExistsError, RenderJob
+from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
 from event_log import log_event
 from protocols.Raft.message import (
     AppendEntriesMessage,
@@ -175,6 +176,29 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 "leader_id": node.current_leader,
                 "leader_url": nodes.get(node.current_leader),
             }) from error
+
+    @app.get("/jobs/image", response_class=Response, responses={200: {"content": {"image/png": {}}}})
+    async def get_image(download: bool = False):
+        node = app.state.node
+        coordinator = app.state.coordinator
+        try:
+            png = await coordinator.get_image()
+        except JobNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except ImageNotReadyError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(status_code=503, detail={
+                "message": str(error),
+                "leader_id": node.current_leader,
+                "leader_url": nodes.get(node.current_leader),
+            }) from error
+
+        disposition = "attachment" if download else "inline"
+        return Response(content=png, media_type="image/png", headers={
+            "Content-Disposition": f'{disposition}; filename="mandelbrot.png"',
+            "Cache-Control": "no-store",
+        })
 
     @app.post("/raft/broadcast", status_code=202)
     async def broadcast_message(request: BroadcastRequest, forwarded: bool = False):

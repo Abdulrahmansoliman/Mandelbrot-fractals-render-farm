@@ -1,0 +1,189 @@
+<div id="raft-one-task">
+  <style>
+    #raft-one-task { color: var(--foreground); display: grid; gap: calc(var(--font-size-base) * 1); }
+    #raft-one-task .intro { padding-right: 90px; display: grid; gap: calc(var(--font-size-base) * .25); }
+    #raft-one-task .step-heading { display: grid; gap: calc(var(--font-size-base) * .5); }
+    #raft-one-task .route { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--font-size-base) * .5); }
+    #raft-one-task .route code { overflow-wrap: anywhere; }
+    #raft-one-task .waits { display: grid; grid-template-columns: auto 1fr; gap: calc(var(--font-size-base) * .25) calc(var(--font-size-base) * .75); }
+    #raft-one-task .waits dt, #raft-one-task .waits dd { margin: 0; overflow-wrap: anywhere; }
+    #raft-one-task .replicas { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: calc(var(--font-size-base) * 1); }
+    #raft-one-task .replica { display: grid; align-content: start; gap: calc(var(--font-size-base) * .5); min-width: 0; }
+    #raft-one-task .counts { display: flex; flex-wrap: wrap; gap: calc(var(--font-size-base) * .75); margin: 0; }
+    #raft-one-task .counts div { display: grid; gap: calc(var(--font-size-base) * .25); }
+    #raft-one-task .counts dt, #raft-one-task .counts dd { margin: 0; }
+    #raft-one-task .log { list-style: none; padding: 0; margin: 0; display: grid; gap: calc(var(--font-size-base) * .5); }
+    #raft-one-task .log li { display: grid; grid-template-columns: 6px minmax(0, 1fr); column-gap: calc(var(--font-size-base) * .5); }
+    #raft-one-task .log .mark { grid-row: span 2; background: var(--border); }
+    #raft-one-task .log .saved .mark { background: var(--viz-series-2); }
+    #raft-one-task .log .applied .mark { background: var(--viz-series-1); }
+    #raft-one-task .log code { overflow-wrap: anywhere; color: var(--foreground); }
+    #raft-one-task .queue { display: grid; gap: calc(var(--font-size-base) * .25); }
+    #raft-one-task .legend { display: flex; flex-wrap: wrap; gap: calc(var(--font-size-base) * .75); }
+    #raft-one-task .legend span { display: inline-flex; gap: calc(var(--font-size-base) * .35); align-items: center; }
+    #raft-one-task .swatch { display: inline-block; width: 10px; height: 10px; }
+    #raft-one-task .detail { overflow-wrap: anywhere; }
+    @media (max-width: 560px) {
+      #raft-one-task .replicas { grid-template-columns: 1fr; }
+      #raft-one-task .replica { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: calc(var(--font-size-base) * .5); }
+      #raft-one-task .replica h3 { grid-column: 1; }
+      #raft-one-task .replica .counts { grid-column: 1; }
+      #raft-one-task .replica .queue { grid-column: 1; }
+      #raft-one-task .replica .log { grid-column: 2; grid-row: 1 / span 3; }
+      #raft-one-task .waits { grid-template-columns: 1fr; }
+    }
+  </style>
+  <div class="intro">
+    <h2>One task, from request to completion</h2>
+    <span class="text-small text-muted">Illustrative successful run · term 1 · worker_1 · task 0</span>
+  </div>
+  <div class="viz-controls">
+    <button class="btn" type="button" id="raft-task-prev">Previous</button>
+    <button class="btn btn-primary" type="button" id="raft-task-next">Next step</button>
+    <span id="raft-task-position" class="tabular-nums"></span>
+  </div>
+  <div class="step-heading" aria-live="polite" aria-atomic="true">
+    <h3 id="raft-task-title"></h3>
+    <div id="raft-task-route" class="route" aria-label="Current call or message"></div>
+    <span id="raft-task-detail" class="detail"></span>
+  </div>
+  <dl class="waits">
+    <dt>Worker</dt><dd id="raft-task-worker"></dd>
+    <dt>Leader request</dt><dd id="raft-task-wait"></dd>
+    <dt>Latest entry: saved ACKs</dt><dd id="raft-task-acks" class="tabular-nums"></dd>
+  </dl>
+  <div id="raft-task-replicas" class="replicas" aria-label="Each node's log and local queue"></div>
+  <div class="legend text-small">
+    <span><i class="swatch" style="background:var(--viz-series-2)" aria-hidden="true"></i>Saved, not committed</span>
+    <span><i class="swatch" style="background:var(--viz-series-1)" aria-hidden="true"></i>Committed and applied</span>
+    <span><i class="swatch" style="background:var(--border)" aria-hidden="true"></i>Not stored</span>
+  </div>
+  <span class="text-small text-muted">Lengths count entries; log indexes start at 0. Selected events; message timing can vary.</span>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('raft-one-task');
+  const find = id => root.querySelector('#' + id);
+  const entries = ['CREATE_JOB', 'SYNC_QUEUE', 'ASSIGN_TASK', 'SYNC_QUEUE', 'COMPLETE_TASK'];
+  const names = ['node_1 · Leader', 'node_2 · Follower', 'node_3 · Follower'];
+  const steps = [];
+  let state = {
+    nodes: [{saved: 1, committed: 1, applied: 1}, {saved: 1, committed: 1, applied: 1}, {saved: 1, committed: 1, applied: 1}],
+    acks: [1, 1, 1],
+    worker: 'Idle; no task assigned',
+    waiting: 'No worker request in progress'
+  };
+  function step(title, route, detail, update = () => {}) {
+    update(state);
+    steps.push({...JSON.parse(JSON.stringify(state)), title, route, detail});
+  }
+  function append(s, length) { s.nodes[0].saved = length; s.acks[0] = length; }
+  function saveOnFollowers(s, length, committed) {
+    for (const node of s.nodes.slice(1)) Object.assign(node, {saved: length, committed, applied: committed});
+  }
+  function firstAck(s, length) {
+    s.acks[1] = length;
+    Object.assign(s.nodes[0], {committed: length, applied: length});
+  }
+  function announce(s, length) {
+    for (const node of s.nodes.slice(1)) Object.assign(node, {committed: length, applied: length});
+  }
+  step('The job already exists', ['Committed CREATE_JOB', 'Each local queue'], 'Task 0 is PENDING on all three nodes.');
+  step('Worker requests a task', ['worker_1: POST /tasks/request', 'server.request_task()', 'coordinator.request_task()'], 'request_task() acquires request_lock, then calls _sync_queue().', s => {
+    s.worker = 'Waiting for the assignment HTTP reply';
+    s.waiting = 'request_task() → _sync_queue() → _submit_command(SYNC_QUEUE)';
+  });
+  step('Write SYNC_QUEUE before choosing a task', ['_sync_queue()', '_submit_command(SYNC_QUEUE)', 'node.broadcast_message()'], 'log[1] is saved to SQLite. Task 0 is still PENDING.', s => append(s, 2));
+  step('Followers save the SYNC_QUEUE entry', ['Leader: replicate_log()', 'HTTP AppendEntries', 'Followers: receive_log_request()'], 'The message carries leader_commit=1; log[1] is saved but not committed.', s => saveOnFollowers(s, 2, 1));
+  step('One follower ACK gives a majority', ['node_2: ACK=2', 'receive_log_response()', 'commit_log_entries() → apply_committed_entries()'], 'Leader + node_2 = 2/3. SYNC_QUEUE is committed and processed; the queue stays PENDING.', s => firstAck(s, 2));
+  step('The first wait ends; choose task 0', ['_submit_command() returns', '_sync_queue() returns', 'queue.peek_task()'], 'commit_length reached 2. peek_task() reads task 0 without removing it.', s => {
+    s.waiting = 'request_task(): checking queue and building ASSIGN_TASK';
+  });
+  step('Write the proposed assignment', ['request_task()', '_submit_command(ASSIGN_TASK)', 'node.broadcast_message()'], 'log[2]: task 0, worker_1, attempt 1, deadline. Queue still PENDING.', s => {
+    append(s, 3);
+    s.waiting = 'request_task() → _submit_command(ASSIGN_TASK): waiting for commit_length ≥ 3';
+  });
+  step('Followers save the assignment', ['Leader: AppendEntries, leader_commit=2', 'Followers: append_entries()'], 'Followers process the earlier SYNC_QUEUE. The new assignment is only saved.', s => saveOnFollowers(s, 3, 2));
+  step('Commit and apply the assignment', ['node_2: ACK=3', 'commit_log_entries()', 'apply_command() → queue.assign_task()'], 'Leader changes task 0 to RUNNING and removes its ID from pending.', s => firstAck(s, 3));
+  step('Return the task to the worker', ['_submit_command() returns', 'request_task() returns', 'HTTP reply → worker_1'], 'The worker receives task 0 and attempt 1 only after the assignment commits and applies.', s => {
+    s.worker = 'Rendering task 0, attempt 1';
+    s.waiting = 'Assignment request finished; request_lock released';
+  });
+  step('Followers learn that the assignment committed', ['Leader: AppendEntries, leader_commit=3', 'Followers: append_entries()', 'apply_committed_entries()'], 'Each follower now applies ASSIGN_TASK to its own local queue.', s => announce(s, 3));
+  step('Another ACK arrives while the worker computes', ['node_3: ACK=3', 'Leader: receive_log_response()'], 'The extra ACK does not assign the task again; this entry was already committed.', s => { s.acks[2] = 3; });
+  step('The worker finishes calculating', ['worker_1: renderer.render_tile()', 'Pixel result in worker memory'], 'The queue still says RUNNING. Computing a result does not complete the task at the coordinator.', s => { s.worker = 'Holding result [[0, null], [8, 12]] for task 0'; });
+  step('Worker submits its result', ['worker_1: POST /tasks/complete', 'server.complete_task()', 'coordinator.complete_task()'], 'complete_task() acquires request_lock and calls _sync_queue() first.', s => {
+    s.worker = 'Waiting for the completion HTTP reply; keeping the result';
+    s.waiting = 'complete_task() → _sync_queue() → _submit_command(SYNC_QUEUE)';
+  });
+  step('Write a fresh SYNC_QUEUE before validation', ['_sync_queue()', '_submit_command(SYNC_QUEUE)', 'node.broadcast_message()'], 'log[3] contains only {type: SYNC_QUEUE}. It contains no result or queue snapshot.', s => append(s, 4));
+  step('Followers save this second SYNC_QUEUE', ['Leader: AppendEntries, leader_commit=3', 'Followers: receive_log_request()'], 'Task 0 remains RUNNING everywhere.', s => saveOnFollowers(s, 4, 3));
+  step('Commit and process the second SYNC_QUEUE', ['node_2: ACK=4', 'commit_log_entries()', 'apply_command(SYNC_QUEUE): return'], 'commit_length becomes 4. COMPLETE_TASK has not been written yet.', s => firstAck(s, 4));
+  step('The second sync wait ends; validate completion', ['_submit_command() returns', '_sync_queue() returns', 'complete_task(): check record and result'], 'Check task 0, worker_1, attempt 1 and pixel values against the updated local queue.', s => { s.waiting = 'complete_task(): checking assignment and result'; });
+  step('Write COMPLETE_TASK with the result', ['complete_task()', '_submit_command(COMPLETE_TASK)', 'node.broadcast_message()'], 'log[4] includes [[0, null], [8, 12]]. The live queue is still RUNNING.', s => {
+    append(s, 5);
+    s.waiting = 'complete_task() → _submit_command(COMPLETE_TASK): waiting for commit_length ≥ 5';
+  });
+  step('Followers save COMPLETE_TASK', ['Leader: AppendEntries, leader_commit=4', 'Followers: append_entries()'], 'Results are in follower logs. They have not yet been applied to follower queues.', s => saveOnFollowers(s, 5, 4));
+  step('Commit and apply the completion', ['node_2: ACK=5', 'commit_log_entries()', 'apply_command() → queue.complete_task()'], 'Leader stores the result in task 0’s record and marks it COMPLETED.', s => firstAck(s, 5));
+  step('Tell the worker its result was accepted', ['_submit_command() returns', 'complete_task() returns', 'HTTP accepted=true → worker_1'], 'The worker can stop retrying this result. Followers can still be waiting for the commit notice.', s => {
+    s.worker = 'Completion accepted; no further retry for this result';
+    s.waiting = 'Completion request finished; request_lock released';
+  });
+  step('Followers commit and apply the completion', ['Leader: AppendEntries, leader_commit=5', 'Followers: append_entries()', 'apply_command() → queue.complete_task()'], 'All three local queues now contain the same completed task and result.', s => announce(s, 5));
+  step('The remaining ACK arrives', ['node_3: ACK=5', 'Leader: receive_log_response()'], 'The worker already received success. Leader + one follower were sufficient.', s => { s.acks[2] = 5; });
+  step('One task completed on all replicas', ['Committed log', 'Applied task records', 'Results ready for image assembly'], 'Both SYNC_QUEUE entries did nothing to task 0; ASSIGN_TASK and COMPLETE_TASK changed it.');
+
+  function validIndex(value) {
+    return Number.isInteger(value) ? Math.min(steps.length - 1, Math.max(0, value)) : 0;
+  }
+  function restore(saved) {
+    const stored = saved?.privateContent?.step ?? saved?.modelContent?.step;
+    return validIndex(stored);
+  }
+  let index = restore(window.openai?.widgetState);
+  function render() {
+    const s = steps[index];
+    find('raft-task-position').textContent = `Step ${index + 1} of ${steps.length}`;
+    find('raft-task-title').textContent = s.title;
+    find('raft-task-detail').textContent = s.detail;
+    find('raft-task-route').innerHTML = s.route.map(part => `<code>${part}</code>`).join('<span aria-hidden="true">→</span>');
+    find('raft-task-worker').textContent = s.worker;
+    find('raft-task-wait').textContent = s.waiting;
+    const length = s.nodes[0].saved;
+    const count = s.acks.filter(ack => ack >= length).length;
+    find('raft-task-acks').textContent = `${count}/3 including the leader; majority is 2. Latest entry: log[${length - 1}].`;
+    find('raft-task-replicas').innerHTML = s.nodes.map((node, n) => {
+      const task = node.applied >= 5 ? 'COMPLETED' : node.applied >= 3 ? 'RUNNING' : 'PENDING';
+      const log = entries.map((entry, i) => {
+        const status = i >= node.saved ? 'absent' : i < node.applied ? 'applied' : 'saved';
+        const label = status === 'absent' ? 'Not stored' : status === 'saved' ? 'Saved only' : entry === 'SYNC_QUEUE' ? 'Committed; no queue action' : 'Committed; applied';
+        return `<li class="${status}"><span class="mark" aria-hidden="true"></span><code>[${i}] ${entry}</code><span class="text-small">${label}</span></li>`;
+      }).join('');
+      const result = task === 'COMPLETED' ? '[[0, null], [8, 12]]' : 'None';
+      const owner = task === 'RUNNING' ? 'worker_1' : 'None';
+      return `<section class="replica" aria-label="${names[n]}"><h3>${names[n]}</h3><dl class="counts tabular-nums"><div><dt class="text-small">Log length</dt><dd>${node.saved}</dd></div><div><dt class="text-small">Committed</dt><dd>${node.committed}</dd></div><div><dt class="text-small">Applied</dt><dd>${node.applied}</dd></div></dl><ol class="log" aria-label="Log entries">${log}</ol><div class="queue"><span>Local queue · task 0</span><strong>${task}</strong><span class="text-small">Worker: ${owner}</span><span class="text-small">pending: ${task === 'PENDING' ? '[0]' : '[]'}</span><span class="text-small">Result: ${result}</span></div></section>`;
+    }).join('');
+    find('raft-task-prev').disabled = index === 0;
+    find('raft-task-next').disabled = index === steps.length - 1;
+  }
+  function move(delta) {
+    index = validIndex(index + delta);
+    render();
+    const saved = {
+      modelContent: {topic: 'Raft task assignment and completion', step: index, event: steps[index].title},
+      privateContent: {step: index}
+    };
+    if (window.openai?.setWidgetState) window.openai.setWidgetState(saved).catch(() => {});
+  }
+  find('raft-task-prev').addEventListener('click', () => move(-1));
+  find('raft-task-next').addEventListener('click', () => move(1));
+  window.addEventListener('openai:set_globals', event => {
+    if (event.detail?.globals?.widgetState !== undefined) {
+      index = restore(event.detail.globals.widgetState);
+      render();
+    }
+  });
+  render();
+})();
+</script>

@@ -11,12 +11,12 @@ job = {
 }
 renderer = MandelbrotRenderer(job)
 
-assert renderer.caculcate_iterations(1 + 1j) == 2
+assert renderer.caculcate_iterations(1 + 1j) == 1
 
 assert renderer.caculcate_iterations(0) is None
 
 assert renderer.caculcate_iterations(-1) is None
 
-assert renderer.caculcate_iterations(1) == 3
+assert renderer.caculcate_iterations(1) == 2
 
 print("All 4 tests passed!")

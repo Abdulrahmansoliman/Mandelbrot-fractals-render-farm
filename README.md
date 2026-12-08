@@ -15,8 +15,9 @@ image again.
 communicating over HTTP, with task timeouts and worker crash recovery.
 I also have three Raft nodes with SQLite storage. Workers can request tiles,
 submit results, and find a replacement leader after a failure. Committed jobs,
-assignments, results and retries survive a coordinator restart. Producing the
-final image and building the live dashboard are still pending.
+assignments, results and retries survive a coordinator restart. Once every tile
+is completed, I can view or download the final PNG from the Raft leader.
+Building the live dashboard is still pending.
 
 ## How do I run it?
 
@@ -130,6 +131,45 @@ recovery using temporary databases and separate processes:
 
 ```powershell
 .\.venv\Scripts\python.exe -m Tests.test_raft_jobs
+```
+
+## How do I view or download the image?
+
+After the workers finish, I open the current leader's `/jobs/image` address in
+my browser. For example, if node_1 is the leader:
+
+```text
+http://127.0.0.1:8011/jobs/image
+http://127.0.0.1:8011/jobs/image?download=true
+```
+
+The first address displays the PNG. The second downloads `mandelbrot.png`.
+I can also save it from PowerShell using the current `$leaderUrl`:
+
+```powershell
+Invoke-WebRequest "$leaderUrl/jobs/image?download=true" -OutFile "mandelbrot.png"
+```
+
+The coordinator first synchronizes its queue through Raft and checks that every
+tile is completed. It copies the tile results, releases the request lock, then
+builds the image in another thread. Each tile goes into its recorded row and
+column position. Pixels that did not escape are black; other values use a blue
+to orange gradient.
+
+No job returns 404. Pending, running, failed or missing tiles return 409. A
+follower or a leader without a majority returns 503. If the leader changes, I
+use the new leader's address.
+
+The PNG is generated from the committed results when requested. After a node
+restart, the saved Raft log rebuilds those results, so I can generate the image
+again. This endpoint is currently available in Raft mode.
+
+I test tile placement, colors, PNG responses and recovery with:
+
+```powershell
+python -m Tests.test_image_assembler
+python -m Tests.test_raft_image
+python -m Tests.test_raft_image_http
 ```
 
 ## How do I request a task through Raft?

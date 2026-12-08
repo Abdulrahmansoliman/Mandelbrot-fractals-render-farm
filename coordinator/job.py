@@ -5,6 +5,14 @@ class JobAlreadyExistsError(ValueError):
     pass
 
 
+class JobNotFoundError(ValueError):
+    pass
+
+
+class ImageNotReadyError(ValueError):
+    pass
+
+
 class RenderJob(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

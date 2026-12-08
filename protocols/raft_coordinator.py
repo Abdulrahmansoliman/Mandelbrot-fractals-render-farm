@@ -3,8 +3,9 @@ import math
 import time
 from copy import deepcopy
 
-from coordinator.job import JobAlreadyExistsError, RenderJob
+from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
 from event_log import log_event
+from renderer.image_assembler import ImageAssembler
 from task.errors import InvalidResultError, TaskNotFoundError
 from task.task import Task
 from tile_generator.tile_generator import TileGenerator
@@ -294,6 +295,28 @@ class RaftCoordinator:
                 and status["tasks"]["RUNNING"]["count"] == 0
             )
             return status
+
+    async def get_image(self):
+        async with self.request_lock:
+            await self._sync_queue()
+            if self.job is None:
+                raise JobNotFoundError("No job exists")
+
+            records = list(self.queue.tasks.values())
+            if any(record["status"] == "FAILED" for record in records):
+                raise ImageNotReadyError("The image is unavailable because one or more tasks failed")
+
+            tile_size = self.job["tile_size"]
+            columns = (self.job["width"] + tile_size - 1) // tile_size
+            rows = (self.job["height"] + tile_size - 1) // tile_size
+            if len(records) != rows * columns or any(record["status"] != "COMPLETED" for record in records):
+                raise ImageNotReadyError("The image is not ready; every tile must be completed")
+
+            job = deepcopy(self.job)
+            records = deepcopy(records)
+
+        assembler = ImageAssembler(job)
+        return await asyncio.to_thread(assembler.to_png, records)
 
     def get_status(self):
         summary = {}
