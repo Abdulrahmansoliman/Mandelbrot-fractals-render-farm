@@ -83,7 +83,7 @@ def test_assignment_cluster():
             for command in ({"type": "SYNC_QUEUE"}, {"type": "ASSIGN_TASK", "task_id": 0}):
                 response = client.post(f"{leader_url}/raft/broadcast", json={"msg": command}, timeout=3)
                 assert response.status_code == 400
-            assert request_task(leader_url, "worker_1") == {"task": None}
+            assert request_task(leader_url, "worker_1") == {"task": None, "finished": False, "failed_count": 0}
 
             job = dict(make_job(), width=201, height=101)
             response = client.post(f"{leader_url}/jobs", json=job, timeout=8)

@@ -54,7 +54,7 @@ def test_retry_delay_and_definite_responses():
     worker = Worker("worker_1", ["http://node1"])
     with patch("worker.worker.requests.Session") as session, patch("worker.worker.time.sleep") as sleep:
         client = session.return_value.__enter__.return_value
-        client.request.side_effect = [requests.Timeout()] * 6 + [response(200, {"task": None})]
+        client.request.side_effect = [requests.Timeout()] * 6 + [response(200, {"task": None, "finished": False, "failed_count": 0})]
         assert worker.request_task() is None
         for call, maximum in zip(sleep.call_args_list, (1, 2, 4, 5, 5, 5)):
             assert maximum * 0.8 <= call.args[0] <= maximum
@@ -81,23 +81,52 @@ def test_retry_delay_and_definite_responses():
 
 def test_authoritative_status_and_waiting_for_job():
     worker = Worker("worker_1", ["http://node1", "http://node2"])
-    worker.request_task = Mock(return_value=None)
-    worker.get_status = Mock(side_effect=[
-        {"finished": False, "tasks": {}},
-        {"finished": True, "tasks": {"FAILED": {"count": 0}}},
+    worker._request_with_retry = Mock(side_effect=[
+        {"task": None, "finished": False, "failed_count": 0},
+        {"task": None, "finished": True, "failed_count": 0},
     ])
+    worker.get_status = Mock(side_effect=AssertionError("Idle workers should not send another status request"))
     with patch("worker.worker.time.sleep") as sleep:
         worker.run()
     sleep.assert_called_once_with(2)
-    assert worker.request_task.call_count == 2
+    assert worker._request_with_retry.call_count == 2
+    for call in worker._request_with_retry.call_args_list:
+        assert call.args == ("POST", "/tasks/request", {"worker_id": "worker_1"})
+    worker.get_status.assert_not_called()
     worker = Worker("worker_1", ["http://node1"])
     with patch.object(worker, "_request_with_retry", return_value={}) as request:
         worker.get_status()
     request.assert_called_once_with("GET", "/jobs/status")
-    print("Raft workers wait for a job and use the leader-confirmed status endpoint before stopping!")
+    print("Raft workers use the confirmed task reply to wait or stop without another status request!")
+
+
+def test_idle_backoff_and_reset():
+    worker = Worker("worker_1", ["http://node1"])
+    idle = {"task": None, "finished": False, "failed_count": 0}
+    assignment = {
+        "task": {"task_id": 0}, "attempt": 1,
+        "job": {"width": 2, "height": 2, "real_min": -2, "real_max": 1,
+                "imag_min": -1, "imag_max": 1, "max_iterations": 10},
+    }
+    worker._request_with_retry = Mock(side_effect=[
+        *[idle] * 5,
+        assignment,
+        {"accepted": True},
+        idle,
+        {"task": None, "finished": True, "failed_count": 1},
+    ])
+    worker.render = Mock(return_value=[[1, None], [0, 2]])
+    with patch("worker.worker.time.sleep") as sleep, patch("worker.worker.log_event") as log:
+        worker.run()
+    assert [call.args[0] for call in sleep.call_args_list] == [2, 4, 8, 10, 10, 2]
+    worker.render.assert_called_once()
+    assert all(call.args[1] != "/jobs/status" for call in worker._request_with_retry.call_args_list)
+    log.assert_any_call("worker_1", "Job finished with 1 failed tasks")
+    print("Idle polling backs off to 10 seconds, resets after work, and reports terminal failures!")
 
 
 if __name__ == "__main__":
     test_result_survives_retries()
     test_retry_delay_and_definite_responses()
     test_authoritative_status_and_waiting_for_job()
+    test_idle_backoff_and_reset()

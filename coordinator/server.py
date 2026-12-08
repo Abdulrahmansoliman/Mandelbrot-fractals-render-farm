@@ -40,6 +40,10 @@ def create_app(protocol, worker_manager=None):
 
     app = FastAPI(lifespan=lifespan)
 
+    @app.get("/health")
+    async def health():
+        return {"ready": True}
+
     @app.post("/workers/{worker_id}/kill")
     def kill_worker(worker_id: str):
         if worker_manager is None:

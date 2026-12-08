@@ -99,13 +99,13 @@ class ClusterManager:
                 if not process.is_alive():
                     raise RuntimeError(f"{node_id} stopped during startup (exit code {process.exitcode})")
                 try:
-                    response = client.get(f"{self.nodes[node_id].rstrip('/')}/status", timeout=0.5)
+                    response = client.get(f"{self.nodes[node_id].rstrip('/')}/health", timeout=0.5)
                     if response.status_code == 200:
                         return
                 except requests.RequestException:
                     pass
-                time.sleep(0.05)
-        raise RuntimeError(f"{node_id} did not start within 15 seconds")
+                time.sleep(0.1)
+        raise RuntimeError(f"{node_id} did not respond to /health within 15 seconds")
 
     def _check_running(self):
         if not self.running:

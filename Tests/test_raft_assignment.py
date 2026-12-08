@@ -103,7 +103,7 @@ async def test_concurrent_requests_and_busy_workers():
             ]
             assert [results[index]["task"]["task_id"] for index in (0, 1, 2, 3)] == [0, 0, 1, 0]
             assert all(results[index]["attempt"] == 1 for index in (0, 1, 2, 3))
-            assert results[4] == {"task": None}
+            assert results[4] == {"task": None, "finished": False, "failed_count": 0}
             assert list(coordinator.queue.pending) == []
             assert [record["worker_id"] for record in coordinator.queue.tasks.values()] == ["worker_1", "worker_2"]
             assert len([entry for entry in node.logs if entry["msg"]["type"] == "ASSIGN_TASK"]) == 2

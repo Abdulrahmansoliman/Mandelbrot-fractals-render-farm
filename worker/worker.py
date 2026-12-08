@@ -32,6 +32,8 @@ class Worker:
         self.renderer = None
         self.assigned_task = None
         self.attempt = None
+        self.job_finished = False
+        self.failed_tasks = 0
 
     def _request_with_retry(self, method, path, payload=None):
         retry_delay = 1
@@ -83,6 +85,10 @@ class Worker:
         assignment = self._request_with_retry("POST", "/tasks/request", {"worker_id": self.id})
         self.assigned_task = assignment["task"]
 
+        if self.raft and self.assigned_task is None:
+            self.job_finished = assignment["finished"]
+            self.failed_tasks = assignment["failed_count"]
+
         if self.assigned_task is not None:
             self.attempt = assignment["attempt"]
             log_event(self.id, f"Received task {self.assigned_task['task_id']}, attempt {self.attempt}")
@@ -129,24 +135,25 @@ class Worker:
 
     def run(self):
         waiting = False
+        idle_delay = 2
         while True:
             handled_task = self.run_once()
             if handled_task:
                 waiting = False
+                idle_delay = 2
                 continue
 
-            status = self.get_status()
             if self.raft:
-                counts = status["tasks"]
-                finished = status["finished"]
+                finished = self.job_finished
+                failed_count = self.failed_tasks
             else:
-                counts = status
+                counts = self.get_status()
                 pending = counts["PENDING"]["count"]
                 running = counts["RUNNING"]["count"]
                 finished = pending == 0 and running == 0
+                failed_count = counts["FAILED"]["count"]
 
             if finished:
-                failed_count = counts["FAILED"]["count"]
                 if failed_count > 0:
                     log_event(self.id, f"Job finished with {failed_count} failed tasks")
                 else:
@@ -156,4 +163,5 @@ class Worker:
             if not waiting:
                 log_event(self.id, "No task available right now; waiting for work or job completion")
                 waiting = True
-            time.sleep(2)
+            time.sleep(idle_delay)
+            idle_delay = min(idle_delay * 2, 10)

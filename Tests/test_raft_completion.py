@@ -98,6 +98,7 @@ async def test_duplicate_and_invalid_completions():
                 raise AssertionError("A duplicate identity cannot overwrite the accepted result")
             assert coordinator.queue.tasks[0]["result"] == PIXELS
             assert (await coordinator.get_job_status())["finished"] is True
+            assert await coordinator.request_task("worker_2") == {"task": None, "finished": True, "failed_count": 0}
         finally:
             node.close()
     print("Duplicate completions are acknowledged once; wrong workers, attempts and invalid results are rejected!")
@@ -124,7 +125,8 @@ async def test_uncertain_completion_and_quorum_loss():
                 assert (await coordinator.complete_task(0, "worker_1", PIXELS, 1))["status"] == "already_completed"
             assert sum(entry["msg"]["type"] == "COMPLETE_TASK" for entry in node.logs) == 1
 
-            for operation in (coordinator.get_job_status, lambda: coordinator.complete_task(0, "worker_1", PIXELS, 1)):
+            for operation in (coordinator.get_job_status, lambda: coordinator.complete_task(0, "worker_1", PIXELS, 1),
+                              lambda: coordinator.request_task("worker_2")):
                 try:
                     await operation()
                 except TimeoutError:
@@ -200,6 +202,7 @@ async def test_deadlines_retries_and_failure():
             assert coordinator.queue.dead == [0]
             assert not coordinator.queue.pending
             assert (await coordinator.get_job_status())["finished"] is True
+            assert await coordinator.request_task("worker_3") == {"task": None, "finished": True, "failed_count": 1}
             recovered_node.recover_crash()
             replay = RaftCoordinator(recovered_node)
             replay.apply_committed_entries()

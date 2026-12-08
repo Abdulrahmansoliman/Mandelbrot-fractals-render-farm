@@ -162,7 +162,12 @@ class RaftCoordinator:
             status = "already_assigned"
             if task is None:
                 if not self.queue.pending:
-                    return {"task": None}
+                    summary = self.get_status()
+                    return {
+                        "task": None,
+                        "finished": self.job is not None and summary["tasks"]["RUNNING"]["count"] == 0,
+                        "failed_count": summary["tasks"]["FAILED"]["count"],
+                    }
                 task = self.queue.peek_task()
                 task_id = task["task_id"]
                 attempt = self.queue.tasks[task_id]["attempts"] + 1

@@ -82,10 +82,18 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
 
     app = FastAPI(lifespan=lifespan)
 
+    @app.get("/health")
+    async def health():
+        return {"ready": True}
+
     @app.get("/status")
-    async def get_status():
+    async def get_status(include_history: bool = False):
         node = app.state.node
-        return {
+        replication = app.state.last_replication
+        if replication is not None and not include_history:
+            replication = replication.copy()
+            replication["suffix_length"] = len(replication.pop("suffix"))
+        status = {
             "node_id": node.node_id,
             "current_term": node.current_term,
             "current_role": node.current_role,
@@ -94,7 +102,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             "votes_received": sorted(node.votes_received),
             "log_length": len(node.logs),
             "commit_length": node.commit_length,
-            "delivered_messages": node.delivered_messages,
+            "delivered_count": len(node.delivered_messages),
             "received_requests": app.state.received_requests,
             "received_from": sorted(app.state.received_from),
             "last_request": app.state.last_request,
@@ -103,11 +111,14 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             "sent_length": node.sent_length,
             "acked_length": node.acked_length,
             "received_replications": app.state.received_replications,
-            "last_replication": app.state.last_replication,
+            "last_replication": replication,
             "received_replication_results": app.state.received_replication_results,
             "last_replication_result": app.state.last_replication_result,
             "coordinator": app.state.coordinator.get_status(),
         }
+        if include_history:
+            status["delivered_messages"] = node.delivered_messages
+        return status
 
     @app.post("/jobs")
     async def create_job(job: RenderJob):

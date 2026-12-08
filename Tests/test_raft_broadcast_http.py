@@ -12,6 +12,7 @@ import uvicorn
 from protocols.Raft.node import RaftNode
 from protocols.Raft.server import create_app
 from protocols.Raft.storage import RaftStorage
+from Tests.test_raft_cluster import read_history
 
 
 def wait_for_commit(client, url, length):
@@ -21,7 +22,7 @@ def wait_for_commit(client, url, length):
         response.raise_for_status()
         status = response.json()
         if status["commit_length"] >= length:
-            return status
+            return read_history(client, url)
         time.sleep(0.05)
     raise AssertionError(f"{url} did not commit {length} entries")
 
@@ -81,7 +82,7 @@ def test_http_broadcast():
                     assert response.json()["log_length"] == length
                     for url in nodes.values():
                         wait_for_commit(client, url, length)
-                status = client.get(f"{nodes['node_1']}/status", timeout=3).json()
+                status = read_history(client, nodes["node_1"])
                 assert status["log_length"] == 2
                 assert status["commit_length"] == 2
                 assert status["delivered_messages"] == ["first", "second"]
@@ -109,7 +110,7 @@ def test_http_broadcast():
                     finally:
                         storage.close()
 
-                follower = client.get(f"{nodes['node_2']}/status", timeout=3).json()
+                follower = read_history(client, nodes["node_2"])
                 assert follower["log_length"] == 2
                 assert follower["delivered_messages"] == ["first", "second"]
                 assert follower["received_replications"] >= 2
@@ -137,7 +138,7 @@ def test_http_broadcast():
                 for _ in range(2):
                     response = client.post(f"{nodes['node_2']}/raft/messages", json=replication, timeout=3)
                     assert response.status_code == 202
-                    follower = client.get(f"{nodes['node_2']}/status", timeout=3).json()
+                    follower = read_history(client, nodes["node_2"])
                     assert follower["log_length"] == 3
                     assert follower["commit_length"] == 3
                     assert follower["delivered_messages"] == delivered
@@ -214,7 +215,7 @@ def test_http_catchup():
                     raise AssertionError("Scheduled replication retries did not repair follower logs")
                 assert status["sent_length"] == {"node_2": 1001, "node_3": 1001}
                 assert status["commit_length"] == 1001
-                assert status["delivered_messages"] == list(range(1000)) + ["new"]
+                assert read_history(client, nodes["node_1"])["delivered_messages"] == list(range(1000)) + ["new"]
                 for node_id in ("node_2", "node_3"):
                     follower = wait_for_commit(client, nodes[node_id], 1001)
                     assert follower["delivered_messages"] == list(range(1000)) + ["new"]

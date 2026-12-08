@@ -43,6 +43,21 @@ I open `http://127.0.0.1:8080/docs` to see the kill, restart and status endpoint
 These controls run separately from the coordinators, so killing the leader does
 not stop the controls or the surviving processes. Each server needs a free port.
 
+The launcher checks `/health`, which returns only `{"ready": true}` after the
+node has loaded its saved state. This means the server is ready to receive
+requests; an election may still be needed before it can accept work.
+
+Normal `/status` requests show counts and node state without sending the full
+message history. I can request `/status?include_history=true` when I need that
+history for debugging, but I do not use it for repeated health checks.
+
+When a Raft worker gets no task, the same response tells it whether the job is
+finished and how many tasks failed. It does not send an extra job-status request.
+While waiting, it checks again after 2, 4, 8, then at most 10 seconds. Finding work
+resets that delay. Task requests still confirm the leader through Raft, so they
+still add `SYNC_QUEUE` entries, but idle workers add far fewer of them. Existing
+SQLite logs are kept; this change does not compact or delete them.
+
 ## How do I kill and restart a node?
 
 In another PowerShell terminal, I run:

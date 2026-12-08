@@ -11,6 +11,12 @@ from protocols.Raft.run import run_node
 from protocols.Raft.storage import RaftStorage
 
 
+def read_history(client, url):
+    response = client.get(f"{url}/status?include_history=true", timeout=10)
+    response.raise_for_status()
+    return response.json()
+
+
 def wait_for_status(client, url, condition, processes, timeout=30):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -93,7 +99,7 @@ def test_cluster():
             assert response.json()["log_length"] == 1
             for url in nodes.values():
                 status = wait_for_status(client, url, lambda state: state["commit_length"] == 1, processes)
-                assert status["delivered_messages"] == ["before crash"]
+                assert read_history(client, url)["delivered_messages"] == ["before crash"]
             print("[TEST] All three nodes committed 'before crash'", flush=True)
 
             leader_index = list(nodes).index(leader_id)
@@ -116,7 +122,7 @@ def test_cluster():
             surviving = [process for index, process in enumerate(processes) if index != leader_index]
             surviving_nodes = {node_id: url for node_id, url in nodes.items() if node_id != leader_id}
             replacement = wait_for_leader(client, surviving_nodes, surviving, minimum_term=saved_term + 1)
-            assert replacement["delivered_messages"] == ["before crash"]
+            assert read_history(client, nodes[replacement["node_id"]])["delivered_messages"] == ["before crash"]
             print(f"[TEST] Elected replacement {replacement['node_id']} in term {replacement['current_term']}", flush=True)
             response = client.post(
                 f"{nodes[replacement['node_id']]}/raft/broadcast", json={"msg": "after crash"}, timeout=5
@@ -125,7 +131,7 @@ def test_cluster():
             assert response.json()["log_length"] == 2
             for url in surviving_nodes.values():
                 status = wait_for_status(client, url, lambda state: state["commit_length"] == 2, surviving)
-                assert status["delivered_messages"] == ["before crash", "after crash"]
+                assert read_history(client, url)["delivered_messages"] == ["before crash", "after crash"]
             print("[TEST] Both surviving nodes committed 'after crash'", flush=True)
 
             listener = stack.enter_context(socket.socket())
@@ -145,7 +151,7 @@ def test_cluster():
                 processes,
             )
             assert status["current_leader"] == agreed["node_id"]
-            assert status["delivered_messages"] == ["before crash", "after crash"]
+            assert read_history(client, nodes[leader_id])["delivered_messages"] == ["before crash", "after crash"]
             storage = RaftStorage(Path(directory) / f"{leader_id}.sqlite")
             try:
                 assert storage.load_state()[3] == 2
