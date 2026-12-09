@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, StrictInt
 
 from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
 from events import EventRecorder
+from dashboard.observer import router as observer_router
 from events.context import add_request_tracing, message_fields
 from protocols.Raft.message import (
     AppendEntriesMessage,
@@ -90,6 +91,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 node.events.close()
 
     app = FastAPI(lifespan=lifespan)
+    app.include_router(observer_router)
     add_request_tracing(app)
 
     @app.get("/health")

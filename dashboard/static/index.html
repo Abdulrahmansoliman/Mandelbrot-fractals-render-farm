@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mandelbrot · Distributed Systems Lab</title>
+    <link rel="stylesheet" href="/dashboard/static/styles.css">
+    <script type="module" src="/dashboard/static/app.js">
+    </script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
+          <path d="M4 5h12v12H4zM20 5h12v12H20zM4 21h12v10H4z" fill="currentColor"/>
+          <path d="M20 21h12v10H20z" fill="none" stroke="currentColor" stroke-width="2"/>
+        </svg>
+        <div>
+          <h1>Distributed Systems Lab</h1>
+          <p>Mandelbrot render farm</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <span id="connection" role="status">Connecting…</span>
+        <button id="pause" aria-pressed="false">Pause live view</button>
+        <button id="open-history">Simulation history</button>
+        <a href="/docs" target="_blank" rel="noopener">API docs</a>
+      </div>
+    </header>
+    <main>
+      <div class="page-intro">
+        <div>
+          <h2>Watch the work. Test the recovery.</h2>
+          <p>Real processes, recorded messages, and accepted tile results.</p>
+        </div>
+        <span class="mode" id="mode">Starting</span>
+      </div>
+      <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+      </div>
+      <div id="paused-banner" class="notice paused-banner" hidden>
+        <p><strong>Live view paused.</strong> The simulation and terminal keep running.</p>
+        <button id="resume-live">Resume live view</button>
+      </div>
+      <div class="workspace">
+        <section class="panel job-panel" aria-labelledby="job-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="job-title">Simulation settings</h2>
+              <p id="job-help">Configure the next run. Each new simulation keeps the previous run saved.</p>
+            </div>
+            <label class="preset-label">Image size<select id="preset">
+                <option value="800,600">800 × 600</option>
+                <option value="1200,900">1200 × 900</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+          </div>
+          <p id="simulation-status" role="status">Connecting to the simulation manager?</p>
+          <form id="job-form">
+            <div class="simulation-fields">
+              <label>Workers<input name="worker_count" type="number" min="1" max="16" value="3" required></label>
+              <label>Task timeout (seconds)<input name="task_timeout" type="number" min="5" max="3600" value="30" required></label>
+              <p>Raft uses 3 coordinators. Workers are separate processes; choose any number from 1 to 16, including 7.</p>
+            </div>
+            <div class="job-fields">
+              <label>Width<input name="width" type="number" min="2" max="2400" value="800" required>
+              </label>
+              <label>Height<input name="height" type="number" min="2" max="1800" value="600" required>
+              </label>
+              <label>Tile size<input name="tile_size" type="number" min="16" max="256" value="100" required>
+              </label>
+              <label>Iterations<input name="max_iterations" type="number" min="1" max="2000" value="100" required>
+              </label>
+            </div>
+            <details>
+              <summary>Complex plane bounds</summary>
+              <div class="job-fields">
+                <label>Real minimum<input name="real_min" type="number" value="-2" step="any" required>
+                </label>
+                <label>Real maximum<input name="real_max" type="number" value="1" step="any" required>
+                </label>
+                <label>Imaginary minimum<input name="imag_min" type="number" value="-1.125" step="any" required>
+                </label>
+                <label>Imaginary maximum<input name="imag_max" type="number" value="1.125" step="any" required>
+                </label>
+              </div>
+            </details>
+            <div class="form-footer">
+              <p id="job-message" role="status">Start new uses fresh storage. Restart saved resumes existing work.</p>
+              <button type="submit" id="submit-job" class="primary" disabled>Start new simulation</button>
+            </div>
+          </form>
+          <div class="simulation-actions">
+            <button type="button" id="restart-simulation" disabled>Restart saved simulation</button>
+            <button type="button" id="stop-simulation" class="danger" disabled>Stop simulation</button>
+            <span>Stopping leaves this dashboard open. Pausing the live view only pauses the display.</span>
+          </div>
+        </section>
+
+        <section class="panel cluster-panel" aria-labelledby="cluster-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="cluster-title">Live cluster</h2>
+              <p id="cluster-summary">Waiting for coordinator snapshots…</p>
+            </div>
+            <button id="kill-leader" class="danger" disabled>Kill leader</button>
+          </div>
+          <p id="cluster-health" class="gap" hidden></p>
+          <div class="cluster-stage" id="cluster-stage">
+            <div class="node-row" id="nodes">
+            </div>
+            <div class="traffic-caption">Recorded message activity <span>Sent → received ≠ committed</span>
+            </div>
+            <div class="worker-row" id="workers">
+            </div>
+            <svg id="traffic" aria-hidden="true">
+            </svg>
+          </div>
+          <div class="legend">
+            <span>
+              <i class="dot blue">
+              </i>Sent</span>
+            <span>
+              <i class="dot green">
+              </i>Received</span>
+            <span>
+              <i class="dot amber">
+              </i>Reply uncertain</span>
+          </div>
+          <div class="inspector" id="inspector">
+            <h3>Inspect a node or worker</h3>
+            <p>Select its name to see local state and filter the timeline.</p>
+          </div>
+          <p class="footnote">Roles are each node’s report. A reachable node does not prove a working majority. Process controls work independently of the leader.</p>
+        </section>
+        <section class="panel image-panel" aria-labelledby="image-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="image-title">The image, tile by tile</h2>
+              <p id="image-caption">Create a job to begin rendering.</p>
+            </div>
+            <button id="expand-image" disabled>Expand</button>
+          </div>
+          <div class="image-toolbar">
+            <div class="legend">
+              <span>
+                <i class="dot gray">
+                </i>Pending</span>
+              <span>
+                <i class="dot amber">
+                </i>Running</span>
+              <span>
+                <i class="dot red">
+                </i>Failed</span>
+            </div>
+            <button id="image-size" disabled>Actual size</button>
+          </div>
+          <div id="preview-home">
+            <div id="preview-frame" class="preview-frame">
+              <div id="canvas-wrap" class="canvas-wrap">
+                <canvas id="image-canvas" width="800" height="600" aria-label="Mandelbrot image built from accepted tiles">
+                </canvas>
+                <canvas id="tile-overlay" width="800" height="600" aria-label="Select a tile to inspect it">
+                </canvas>
+              </div>
+              <p id="preview-empty">Your completed tiles will appear here.</p>
+            </div>
+          </div>
+          <div class="progress-line">
+            <progress id="progress" max="1" value="0" aria-label="Completed tiles">
+            </progress>
+            <span id="progress-label">No job</span>
+          </div>
+          <div class="task-counts" id="task-counts">Pending 0 · Running 0 · Completed 0 · Failed 0</div>
+          <div class="image-footer">
+            <p id="tile-detail" aria-live="polite">Select a tile, or use <label>Task <input id="task-selection" type="number" min="0" placeholder="ID" aria-label="Inspect task by ID">
+              </label>
+            </p>
+            <button id="download" class="primary" disabled>Download PNG</button>
+            <button id="finished-history" hidden>View full history</button>
+          </div>
+          <p class="footnote" id="preview-source">Completed pixels appear after acceptance. Raft previews use locally committed results.</p>
+        </section>
+        <section class="panel events-panel" aria-labelledby="events-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="events-title">What happened</h2>
+              <p>Follow elections, messages, commitment, and task recovery.</p>
+            </div>
+            <button id="clear-filter">Clear filters</button>
+          </div>
+          <div class="filters">
+            <label>Show<select id="event-kind">
+                <option value="important">Key events</option>
+                <option value="network">Network messages</option>
+                <option value="raft">Raft</option>
+                <option value="queue">Tasks and queue</option>
+                <option value="all">All events</option>
+              </select>
+            </label>
+            <label>Node or worker<select id="event-actor">
+                <option value="">All processes</option>
+              </select>
+            </label>
+            <label>Task<input id="event-task" type="number" min="0" placeholder="Any">
+            </label>
+            <span id="event-count">0 events</span>
+          </div>
+          <p id="event-gap" class="gap" hidden>Some event history is unavailable. This timeline is a diagnostic trace; task counts come from node snapshots.</p>
+          <ol id="event-list" class="event-list" aria-label="Recent events">
+            <li class="empty">Waiting for recorded events…</li>
+          </ol>
+          <p class="footnote">Keeps 300 key events and 500 recent events. Collection order is not a global message order. Matching message IDs connect sends and receipts.</p>
+        </section>
+      </div>
+    </main>
+    <dialog id="history-dialog" aria-labelledby="history-title">
+      <div class="panel-heading">
+        <div>
+          <h2 id="history-title">Simulation history</h2>
+          <p>Read the saved events from start to finish, including restart sessions.</p>
+        </div>
+        <button id="close-history">Close history</button>
+      </div>
+      <div class="history-selection">
+        <label>Simulation<select id="history-simulation" aria-describedby="history-description"></select></label>
+        <button id="refresh-history">Refresh saved events</button>
+      </div>
+      <p id="history-description" class="footnote"></p>
+      <form id="history-filters" class="filters">
+        <label>Show<select id="history-kind" name="kind">
+          <option value="all">All events</option>
+          <option value="important">Key events</option>
+          <option value="network">Network messages</option>
+          <option value="raft">Raft</option>
+          <option value="queue">Tasks and queue</option>
+          <option value="process">Process controls</option>
+        </select></label>
+        <label>Node or worker<input name="actor" placeholder="Any, e.g. node_1" maxlength="100"></label>
+        <label>Task<input name="task_id" type="number" min="0" placeholder="Any"></label>
+        <label>Search<input name="search" type="search" placeholder="Message, type or ID" maxlength="200"></label>
+        <button type="submit">Apply filters</button>
+      </form>
+      <p id="history-status" role="status" aria-live="polite">Loading saved simulations...</p>
+      <p id="history-warning" class="gap" hidden></p>
+      <ol id="history-list" class="event-list" aria-label="Saved events"></ol>
+      <div class="history-footer">
+        <div class="history-pagination">
+          <button id="history-previous" disabled>Previous page</button>
+          <button id="history-next" disabled>Next page</button>
+        </div>
+        <div id="history-downloads" hidden>
+          <a id="history-text" download>Download full text log</a>
+          <a id="history-json" download>Download JSONL</a>
+        </div>
+      </div>
+      <p class="footnote">Downloads include all saved events in this view's snapshot, regardless of filters. Refresh to include newer events. Times are recorded UTC times, not proof of causal order. Forced kills can lose buffered events.</p>
+    </dialog>
+    <dialog id="image-dialog" aria-labelledby="expanded-title">
+      <div class="panel-heading">
+        <h2 id="expanded-title">Live tile preview</h2>
+        <div>
+          <button id="expanded-size">Actual size</button>
+          <button id="close-image">Close preview</button>
+        </div>
+      </div>
+      <div id="expanded-home">
+      </div>
+    </dialog>
+  </body>
+</html>

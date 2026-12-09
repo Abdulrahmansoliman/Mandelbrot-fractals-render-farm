@@ -17,7 +17,8 @@ I also have three Raft nodes with SQLite storage. Workers can request tiles,
 submit results, and find a replacement leader after a failure. Committed jobs,
 assignments, results and retries survive a coordinator restart. Once every tile
 is completed, I can view or download the final PNG from the Raft leader.
-Building the live dashboard is still pending.
+I now have a live dashboard with process controls, message activity, an event
+timeline and an image preview that fills in tile by tile.
 
 I now record structured events from the coordinators, workers and process
 controls. I can follow messages, acknowledgements, committed commands, task
@@ -31,17 +32,20 @@ From the project folder, with my virtual environment activated, I run:
 python main.py
 ```
 
-This starts three Raft coordinators and three worker processes. The workers
-wait for a job, then request tiles until it finishes. I press `Ctrl+C` to stop
-the control server and its processes.
+This opens the dashboard server. I visit **http://127.0.0.1:8080/**, choose my
+image settings and worker count (1 to 16), then press **Start new simulation**.
+The simulation starts three Raft coordinators and the chosen number of workers.
+Seven workers is a valid choice; the coordinator count is separate.
 
-I change the settings in the `main(...)` call at the bottom of `main.py`:
+I can stop a simulation while keeping the dashboard open. **Restart saved
+simulation** recovers the existing job. **Start new simulation** creates a fresh
+job in a separate folder and keeps the previous databases. The page shows live
+processes, message activity, accepted tiles and the final PNG.
 
-- `mode="raft"` starts nodes on ports 8011, 8012 and 8013.
-- `mode="single"` starts one baseline coordinator on port 8000, using the `job`
-  dictionary near the top of the file.
-- `worker_count=3` starts three workers.
-- `port=8080` is the control server port for either mode.
+I press `Ctrl+C` in the launcher's terminal to stop the whole application.
+**Pause live view** only pauses the display; it does not stop the processes.
+For the single-coordinator baseline I still change `mode="single"` in `main.py`.
+See [the dashboard guide](docs/DASHBOARD.md) for the controls and code layout.
 
 I open `http://127.0.0.1:8080/docs` to see the kill, restart, status and event endpoints.
 These controls run separately from the coordinators, so killing the leader does
@@ -83,7 +87,7 @@ true, more saved events are waiting to be read. The cursor belongs to that run;
 I start from zero after starting a new cluster. Reading events adds no Raft commands.
 
 The terminal shows important changes. The files also contain successful HTTP
-traffic and idle heartbeats for the future dashboard. A successful HTTP request,
+traffic and idle heartbeats for the dashboard. A successful HTTP request,
 a follower saving an entry, and Raft committing that entry are separate events.
 Timeouts mean delivery is uncertain; they are not reported as proven message drops.
 
@@ -91,9 +95,16 @@ The recorder uses a bounded background queue and rotates its files. Forced kills
 can lose the buffered tail; overflow produces a `recording.gap` event, and the
 API's `gap` flag reports unavailable history. These diagnostic files are separate
 from the SQLite state used for Raft recovery. They currently collect processes
-running on this computer. The dashboard and network fault injection are still pending.
+running on this computer. The dashboard is available; network fault injection is still pending.
 
 I explain the class, fields, event flow and limits in [the event guide](docs/EVENTS.md).
+I can also open **Simulation history** in the dashboard, choose a saved simulation,
+and read its events from the beginning. I can filter by node, worker or task,
+and download the full recorded history as text or JSONL. Restart sessions stay
+with the same simulation. The live timeline stays small; saved history keeps all
+log segments by default. Old events already removed by the previous version
+cannot be recovered.
+
 I test the recorder and a real cluster with:
 
 ```powershell

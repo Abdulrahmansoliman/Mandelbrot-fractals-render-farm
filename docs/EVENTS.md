@@ -116,12 +116,38 @@ on separate machines may disagree, so timestamps alone cannot prove ordering.
 
 ## Storage and measurement limits
 
-`python main.py` writes to `data/events/<run_id>/`. Each process start keeps up
-to five segments of about 2 MB each; old segments from that start are removed.
+`python main.py` writes to `data/events/<run_id>/`. Each process start writes
+segments of about 2 MB each. All segments are kept by default for full history.
+An explicit `max_files` option still enables limited retention for tests or other callers.
 Old runs and restarted-process files remain available and need separate cleanup
-for long experiments. `run.json` stores mode, node addresses, worker count and
-task timeout. Baseline job settings are there too; Raft job settings arrive later
-in the job creation event.
+for long experiments. `run.json` stores mode, node addresses, worker count,
+task timeout, simulation ID, start time and configured job settings. The actual
+Raft job creation is also recorded when its committed command is applied.
+
+## Full simulation history
+
+The dashboard's **Simulation history** button reads saved events, including those
+older than the live timeline's memory limit. **View full history** also appears
+when a job finishes. I can select an earlier simulation, filter events, move
+through pages, and download the whole selected snapshot as text or JSONL.
+
+`simulation_id` stays the same when restarting saved work. Each session still has
+its own `run_id`. New simulations get a different simulation ID. Older run files
+without this field appear as separate histories; already deleted segments cannot
+be recovered.
+
+`events/history.py` indexes the saved JSONL files in `data/events/history.sqlite`.
+This is a disposable search index, separate from the Raft databases. It reads only
+complete lines and keeps the browser to 200 events per page. Pagination uses a
+fixed snapshot so newly arriving events cannot move rows between pages. Refresh
+includes newer recorded events; downloads ignore the filters and use the same snapshot.
+Events are sorted by recorded UTC time, which is not a guarantee of causal order.
+Recording gaps and unreadable events are shown as warnings.
+
+The history endpoints are `GET /dashboard/history`,
+`GET /dashboard/history/{simulation_id}/events`, and
+`GET /dashboard/history/{simulation_id}/export?format=txt` (or `jsonl`).
+They work while nodes are stopped and do not send commands to Raft.
 
 The recorder queues up to 2,048 events and never waits for space. Overload can
 drop trace events; a later `recording.gap` reports the number when writing catches
@@ -141,8 +167,9 @@ operation; that timestamp is not necessarily the exact crash instant. Leader
 election and the first useful committed completion are separate recovery measures.
 
 This collector reads local files. Moving nodes to separate machines will need
-event forwarding or another collection service. Network drop/delay injection,
-the visual dashboard and automatic benchmark tables are later steps.
+event forwarding or another collection service. Network drop/delay injection
+and automatic benchmark tables are later steps. The [live dashboard](DASHBOARD.md)
+now reads these events and shows message activity and process controls.
 
 To test this implementation:
 

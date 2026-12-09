@@ -1,11 +1,13 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from task.errors import InvalidResultError, TaskNotFoundError
 from events.context import add_request_tracing
+from dashboard.observer import router as observer_router
 
 
 class TaskRequest(BaseModel):
@@ -40,6 +42,9 @@ def create_app(protocol, worker_manager=None):
                 worker_manager.stop()
 
     app = FastAPI(lifespan=lifespan)
+    app.state.coordinator = protocol
+    app.state.preview_job_id = uuid4().hex
+    app.include_router(observer_router)
     add_request_tracing(app)
 
     @app.get("/health")

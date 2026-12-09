@@ -32,3 +32,11 @@ class ImageAssembler:
             with BytesIO() as output:
                 image.save(output, format="PNG")
                 return output.getvalue()
+
+    def tile_to_png(self, record):
+        task = record["task"].copy()
+        width = task["col_end"] - task["col_start"]
+        height = task["row_end"] - task["row_start"]
+        task.update(row_start=0, row_end=height, col_start=0, col_end=width)
+        assembler = ImageAssembler({"width": width, "height": height, "max_iterations": self.max_iterations})
+        return assembler.to_png([{"task": task, "result": record["result"]}])

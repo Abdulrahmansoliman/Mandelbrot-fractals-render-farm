@@ -7,3 +7,4 @@ __pycache__/
 *.sqlite-journal
 data/events/
 data/raft/events/
+data/raft/simulations/

@@ -27,7 +27,7 @@ leader and retry uncertain requests without recalculating the result. A test
 covers a lost completion reply, worker and leader crashes, and restart recovery.
 One launcher now starts either mode with workers and independent kill/restart
 controls. Full image output and structured event recording now work. The live
-dashboard and wider network chaos experiments remain.
+dashboard now works. Wider network chaos experiments remain.
 
 ## 1. Connect Raft to the task queue
 
@@ -81,7 +81,8 @@ one node does not automatically stop the rest of the experiment.
 ## 4. Finish job submission and image assembly
 
 - [x] Accept and validate job settings through the API.
-- [ ] Add a job form to the dashboard.
+- [x] Add a job form to the dashboard.
+- [x] Configure worker count, start a new isolated simulation, stop it, or restart saved work.
 - [x] Limit the cluster to one job and identify its committed creation entry in events.
 - [ ] Support multiple jobs with identities in task/result APIs.
 - [x] Assemble accepted tile results into their correct image positions.
@@ -116,12 +117,13 @@ including successful communication that is currently silent in the terminal.
 
 ## 6. Build the live dashboard
 
-- [ ] Show coordinators, their roles, terms, log lengths, and committed lengths.
-- [ ] Show workers and their current assignments.
-- [ ] Draw message arrows from actual recorded events.
-- [ ] Show pending, running, completed, and failed task counts.
-- [ ] Add controls to submit jobs, kill nodes, and restart nodes.
-- [ ] Show an event timeline, rendering progress, and the final image.
+- [x] Show coordinators, their roles, terms, log lengths, and committed lengths.
+- [x] Show workers and their current assignments.
+- [x] Draw message arrows from actual recorded events.
+- [x] Show pending, running, completed, and failed task counts.
+- [x] Add controls to submit jobs, kill nodes, and restart nodes.
+- [x] Show an event timeline, rendering progress, and the final image.
+- [x] Display accepted tiles progressively, with an expandable image preview.
 
 **Finished when:** someone watching the dashboard can see what failed, which node
 took over, and when useful work resumed without reading terminal output.
@@ -200,6 +202,6 @@ rules need an explicit design.
 
 ## My next coding task
 
-Continue with **step 6: the live dashboard**. Use the real node status, task state
-and `/events` feed to show message traffic and recovery. Then connect network
-fault injection to the same event format for the chaos demonstration.
+Continue with **step 7: network failure injection and repeatable chaos experiments**.
+The first live dashboard is implemented; see [the dashboard guide](DASHBOARD.md).
+Connect network faults to its controls and the existing event format.

@@ -29,8 +29,8 @@ def compact(value, depth=0):
 
 class EventRecorder:
     def __init__(self, node_id, directory=None, run_id=None, console=True,
-                 queue_size=2048, max_bytes=2_000_000, max_files=5):
-        if queue_size < 1 or max_bytes < 1 or max_files < 1:
+                 queue_size=2048, max_bytes=2_000_000, max_files=None):
+        if queue_size < 1 or max_bytes < 1 or (max_files is not None and max_files < 1):
             raise ValueError("Event limits must be positive")
         self.node_id = node_id
         self.run_id = run_id or uuid4().hex
@@ -134,7 +134,7 @@ class EventRecorder:
                         files.append(path)
                         segment += 1
                         size = 0
-                        while len(files) > self.max_files:
+                        while self.max_files is not None and len(files) > self.max_files:
                             files[0].unlink(missing_ok=True)
                             files.pop(0)
                     stream.write(line)

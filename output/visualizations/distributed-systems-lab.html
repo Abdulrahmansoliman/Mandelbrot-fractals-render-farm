@@ -1,0 +1,326 @@
+<div id="ds-lab-preview" aria-label="Distributed Systems Lab interface concept">
+  <style>
+    #ds-lab-preview { --ds-bg:light-dark(#f3f5f7,#11171e); --ds-surface:light-dark(#ffffff,#19222c); --ds-inset:light-dark(#edf2f5,#222f3b); --ds-ink:light-dark(#172a38,#edf4fa); --ds-muted:light-dark(#546778,#a7b9c9); --ds-line:light-dark(#d5dfe6,#344452); --ds-accent:light-dark(#136f68,#66d7c8); --ds-accent-soft:light-dark(#e2f2ef,#203d3d); --ds-blue:light-dark(#255da5,#85b9fa); --ds-warning:light-dark(#925400,#f0be65); --ds-danger:light-dark(#ae3543,#ff9ca8); --ds-danger-soft:light-dark(#fff0f2,#402a34); font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ds-ink); background:var(--ds-bg); border:1px solid var(--ds-line); border-radius:14px; overflow:hidden; }
+    #ds-lab-preview * { box-sizing:border-box; }
+    #ds-lab-preview [hidden] { display:none !important; }
+    #ds-lab-preview h2, #ds-lab-preview h3, #ds-lab-preview p { margin:0; }
+    #ds-lab-preview button, #ds-lab-preview input, #ds-lab-preview select { font:inherit; }
+    #ds-lab-preview button { cursor:pointer; }
+    #ds-lab-preview button:disabled { cursor:not-allowed; opacity:.5; }
+    #ds-lab-preview button:focus-visible, #ds-lab-preview select:focus-visible, #ds-lab-preview input:focus-visible { outline:3px solid var(--ds-blue); outline-offset:3px; }
+    #ds-lab-preview .ds-head { padding:24px 110px 18px 24px; background:var(--ds-surface); }
+    #ds-lab-preview .ds-eyebrow { color:var(--ds-muted); font-size:11px; font-weight:600; letter-spacing:1.5px; text-transform:uppercase; }
+    #ds-lab-preview h2 { font-size:23px; font-weight:600; letter-spacing:-.7px; margin:4px 0 8px; line-height:1.2; }
+    #ds-lab-preview h3 { font-size:14px; font-weight:600; }
+    #ds-lab-preview .ds-small { font-size:12px; color:var(--ds-muted); }
+    #ds-lab-preview .ds-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    #ds-lab-preview .ds-between { justify-content:space-between; }
+    #ds-lab-preview .ds-badge { display:inline-flex; align-items:center; gap:6px; border-radius:5px; padding:3px 8px; background:var(--ds-inset); font-size:12px; color:var(--ds-ink); }
+    #ds-lab-preview .ds-badge.ds-good { background:var(--ds-accent-soft); color:var(--ds-accent); }
+    #ds-lab-preview .ds-badge.ds-warning { color:var(--ds-warning); }
+    #ds-lab-preview .ds-tabs { display:flex; gap:25px; padding:0 24px; background:var(--ds-surface); border-bottom:1px solid var(--ds-line); }
+    #ds-lab-preview .ds-tab { border:0; border-bottom:2px solid transparent; background:transparent; color:var(--ds-muted); padding:12px 0; font-weight:500; }
+    #ds-lab-preview .ds-tab[aria-pressed="true"] { color:var(--ds-ink); border-color:var(--ds-accent); }
+    #ds-lab-preview .ds-content { padding:18px; }
+    #ds-lab-preview .ds-topbar { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; margin-bottom:16px; }
+    #ds-lab-preview .ds-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; background:var(--ds-surface); border:1px solid var(--ds-line); color:var(--ds-ink); border-radius:7px; padding:8px 11px; min-height:38px; font-size:12px; font-weight:500; transition:background .15s; }
+    #ds-lab-preview .ds-btn:hover:not(:disabled) { background:var(--ds-inset); }
+    #ds-lab-preview .ds-primary { background:var(--ds-ink); color:var(--ds-surface); border-color:var(--ds-ink); }
+    #ds-lab-preview .ds-primary:hover:not(:disabled) { background:var(--ds-muted); }
+    #ds-lab-preview .ds-danger { color:var(--ds-danger); border-color:var(--ds-danger); background:var(--ds-danger-soft); }
+    #ds-lab-preview .ds-layout { display:grid; grid-template-columns:minmax(0,1fr) 230px; gap:14px; align-items:start; }
+    #ds-lab-preview .ds-main { display:grid; gap:14px; min-width:0; }
+    #ds-lab-preview .ds-panel { background:var(--ds-surface); border:1px solid var(--ds-line); border-radius:9px; padding:16px; min-width:0; }
+    #ds-lab-preview .ds-panel-head { margin-bottom:15px; display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
+    #ds-lab-preview .ds-coordinators { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; }
+    #ds-lab-preview .ds-node { text-align:left; color:var(--ds-ink); background:var(--ds-surface); border:1px solid var(--ds-line); border-radius:7px; padding:12px; display:flex; flex-direction:column; gap:6px; width:100%; min-width:0; }
+    #ds-lab-preview .ds-node[aria-pressed="true"] { outline:2px solid var(--ds-accent); outline-offset:2px; }
+    #ds-lab-preview .ds-node.ds-leader { background:var(--ds-accent-soft); }
+    #ds-lab-preview .ds-node.ds-offline { background:var(--ds-danger-soft); border-style:dashed; }
+    #ds-lab-preview .ds-node-name { font-weight:600; }
+    #ds-lab-preview .ds-role { font-size:12px; font-weight:500; }
+    #ds-lab-preview .ds-role.ds-leader-label { color:var(--ds-accent); }
+    #ds-lab-preview .ds-role.ds-offline-label { color:var(--ds-danger); }
+    #ds-lab-preview .ds-queue { font-size:11px; color:var(--ds-muted); border-top:1px solid var(--ds-line); padding-top:7px; margin-top:3px; }
+    #ds-lab-preview .ds-mono { font-family:ui-monospace,"Cascadia Code",Consolas,monospace; font-variant-numeric:tabular-nums; }
+    #ds-lab-preview .ds-wires { width:100%; height:86px; display:block; }
+    #ds-lab-preview .ds-wire { stroke:var(--ds-accent); stroke-width:1.5; fill:none; }
+    #ds-lab-preview .ds-wire-back { stroke:var(--ds-blue); stroke-width:1.5; fill:none; stroke-dasharray:4 4; }
+    #ds-lab-preview .ds-wire-dead { stroke:var(--ds-line); stroke-width:1.5; fill:none; stroke-dasharray:3 5; }
+    #ds-lab-preview .ds-network-caption { text-align:center; font-size:12px; color:var(--ds-muted); margin:-2px 0 16px; }
+    #ds-lab-preview .ds-workers { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; padding-top:12px; border-top:1px solid var(--ds-line); }
+    #ds-lab-preview .ds-worker { min-width:0; }
+    #ds-lab-preview .ds-worker b { font-size:12px; font-weight:500; }
+    #ds-lab-preview .ds-worker-state { color:var(--ds-muted); font-size:12px; margin-top:3px; }
+    #ds-lab-preview .ds-list { display:grid; gap:10px; }
+    #ds-lab-preview .ds-detail { display:flex; justify-content:space-between; gap:12px; font-size:12px; }
+    #ds-lab-preview .ds-detail span:first-child { color:var(--ds-muted); }
+    #ds-lab-preview .ds-detail span:last-child { text-align:right; }
+    #ds-lab-preview .ds-aside { display:grid; gap:14px; }
+    #ds-lab-preview .ds-divider { border:0; border-top:1px solid var(--ds-line); margin:14px 0; }
+    #ds-lab-preview .ds-status { border-left:3px solid var(--ds-accent); padding-left:10px; font-size:12px; margin-top:14px; }
+    #ds-lab-preview .ds-status.ds-election { border-color:var(--ds-warning); }
+    #ds-lab-preview .ds-fault-buttons { display:grid; gap:8px; margin-top:14px; }
+    #ds-lab-preview .ds-result-grid { display:grid; grid-template-columns:minmax(0,1fr) 145px; gap:16px; align-items:center; }
+    #ds-lab-preview .ds-progress-head { margin:8px 0; }
+    #ds-lab-preview .ds-progress { display:flex; height:7px; border-radius:4px; background:var(--ds-inset); overflow:hidden; margin:10px 0; }
+    #ds-lab-preview .ds-done { background:var(--ds-accent); }
+    #ds-lab-preview .ds-working { background:var(--ds-warning); }
+    #ds-lab-preview .ds-counts { display:flex; flex-wrap:wrap; gap:8px 16px; font-size:12px; }
+    #ds-lab-preview .ds-fractal { display:block; width:100%; height:auto; border-radius:5px; background:var(--ds-inset); }
+    #ds-lab-preview .ds-picture-label { font-size:11px; color:var(--ds-muted); margin-top:5px; text-align:center; }
+    #ds-lab-preview .ds-event { display:grid; grid-template-columns:58px 75px minmax(0,1fr); gap:8px; padding:9px 0; border-top:1px solid var(--ds-line); font-size:12px; }
+    #ds-lab-preview .ds-event time { color:var(--ds-muted); font-family:ui-monospace,Consolas,monospace; }
+    #ds-lab-preview .ds-event .ds-source { font-weight:500; overflow-wrap:anywhere; }
+    #ds-lab-preview .ds-event-list { display:grid; }
+    #ds-lab-preview .ds-form { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)) auto; gap:10px; align-items:end; margin-bottom:16px; }
+    #ds-lab-preview label { display:grid; gap:5px; font-size:12px; color:var(--ds-muted); min-width:0; }
+    #ds-lab-preview input, #ds-lab-preview select { min-width:0; width:100%; border:1px solid var(--ds-line); border-radius:6px; background:var(--ds-surface); color:var(--ds-ink); padding:7px 8px; }
+    #ds-lab-preview .ds-results-shell { display:grid; gap:18px; }
+    #ds-lab-preview .ds-table-scroll { overflow-x:auto; }
+    #ds-lab-preview table { border-collapse:collapse; width:100%; font-size:12px; }
+    #ds-lab-preview th { font-weight:500; text-align:left; color:var(--ds-muted); padding:10px 12px; white-space:nowrap; border-bottom:1px solid var(--ds-line); }
+    #ds-lab-preview td { padding:13px 12px; border-bottom:1px solid var(--ds-line); }
+    #ds-lab-preview .ds-empty { padding:30px 18px; text-align:center; background:var(--ds-inset); border-radius:8px; }
+    #ds-lab-preview .ds-empty h3 { margin-bottom:8px; }
+    #ds-lab-preview .ds-footer { padding:12px 18px; color:var(--ds-muted); font-size:11px; border-top:1px solid var(--ds-line); }
+    #ds-lab-preview .ds-footer span { margin-right:12px; }
+    @media(max-width:820px) { #ds-lab-preview .ds-layout { grid-template-columns:minmax(0,1fr); } #ds-lab-preview .ds-aside { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+    @media(max-width:520px) { #ds-lab-preview .ds-head { padding:20px 20px 15px; } #ds-lab-preview h2 { font-size:20px; } #ds-lab-preview .ds-content { padding:12px; } #ds-lab-preview .ds-panel { padding:12px; } #ds-lab-preview .ds-coordinators { grid-template-columns:1fr; gap:10px; } #ds-lab-preview .ds-node { display:grid; grid-template-columns:1fr 1fr; padding:10px; } #ds-lab-preview .ds-queue { grid-column:1 / -1; } #ds-lab-preview .ds-wires { display:none; } #ds-lab-preview .ds-network-caption { margin:15px 0; } #ds-lab-preview .ds-aside { grid-template-columns:1fr; } #ds-lab-preview .ds-workers { grid-template-columns:1fr; } #ds-lab-preview .ds-worker { display:flex; justify-content:space-between; gap:10px; } #ds-lab-preview .ds-result-grid { grid-template-columns:1fr; } #ds-lab-preview .ds-result-grid figure { max-width:210px; justify-self:center; } #ds-lab-preview .ds-form { grid-template-columns:1fr 1fr; } #ds-lab-preview .ds-form .ds-btn { grid-column:1 / -1; } #ds-lab-preview .ds-event { grid-template-columns:58px 1fr; } #ds-lab-preview .ds-event .ds-event-message { grid-column:1 / -1; } #ds-lab-preview .ds-btn, #ds-lab-preview .ds-tab { min-height:44px; } #ds-lab-preview input { font-size:16px; } }
+    @media(prefers-reduced-motion:reduce) { #ds-lab-preview * { transition:none !important; } }
+  </style>
+  <header class="ds-head">
+    <div class="ds-eyebrow">Mandelbrot render farm</div>
+    <h2>Distributed Systems Lab</h2>
+    <div class="ds-row"><span class="ds-badge">Interactive concept · sample data</span><span class="ds-small">No connection to your running cluster</span></div>
+  </header>
+  <nav class="ds-tabs" aria-label="Lab screens">
+    <button class="ds-tab" type="button" data-screen="live" aria-pressed="true">Live cluster</button>
+    <button class="ds-tab" type="button" data-screen="results" aria-pressed="false">Benchmark results</button>
+  </nav>
+  <main class="ds-content">
+    <section data-view="live" aria-label="Live cluster concept">
+      <div class="ds-topbar"><div class="ds-row"><span class="ds-badge ds-good">Raft</span><span class="ds-small">3 coordinators · 3 workers</span></div><button class="ds-btn" type="button" data-action="job" aria-expanded="false">Job settings</button></div>
+      <form class="ds-form" data-part="job-form" hidden>
+        <label>Width<input name="width" type="number" value="800" min="200" max="1600" step="100" required></label>
+        <label>Height<input name="height" type="number" value="600" min="200" max="1200" step="100" required></label>
+        <label>Tile size<input name="tile" type="number" value="100" min="50" max="200" step="50" required></label>
+        <label>Iterations<input name="iterations" type="number" value="500" min="50" max="2000" step="50" required></label>
+        <button class="ds-btn ds-primary" type="submit">Preview settings</button>
+      </form>
+      <div class="ds-layout">
+        <div class="ds-main">
+          <section class="ds-panel" aria-label="Cluster topology">
+            <div class="ds-panel-head"><h3>Cluster &amp; message traffic</h3><span class="ds-badge ds-good" data-part="quorum">Majority available · 3/3 online</span></div>
+            <div class="ds-coordinators" data-part="nodes"></div>
+            <svg class="ds-wires" data-part="wires" role="img" aria-label="Replication requests and acknowledgement paths"></svg>
+            <div class="ds-network-caption" data-part="traffic">node_1 → followers: entries &nbsp;·&nbsp; followers → node_1: saved ACKs</div>
+            <div class="ds-workers" data-part="workers"></div>
+            <div class="ds-status" data-part="cluster-state" role="status" aria-live="polite">node_1 is leader. Committed work is being applied on all three nodes.</div>
+          </section>
+          <section class="ds-panel" aria-label="Rendering progress">
+            <div class="ds-result-grid">
+              <div><h3>Rendering job</h3><div class="ds-small ds-progress-head" data-part="job-caption">800 × 600 pixels · 48 tiles · 500 iterations</div>
+                <div class="ds-row ds-between"><span data-part="progress-label">30 / 48 completed</span><span class="ds-mono" data-part="percent">62.5%</span></div>
+                <div class="ds-progress" role="progressbar" aria-label="Committed task completions" aria-valuemin="0" aria-valuemax="48" aria-valuenow="30" data-part="progress"><div class="ds-done" data-part="done-bar"></div><div class="ds-working" data-part="running-bar"></div></div>
+                <div class="ds-counts" data-part="counts"></div>
+              </div>
+              <figure style="margin:0"><canvas class="ds-fractal" width="240" height="180" data-part="image" role="img" aria-label="Illustrative partial Mandelbrot image"></canvas><figcaption class="ds-picture-label">Tile preview · PNG when complete</figcaption></figure>
+            </div>
+          </section>
+          <section class="ds-panel" aria-label="Event timeline">
+            <div class="ds-panel-head"><h3>Event timeline</h3><span class="ds-small">Human-readable messages</span></div>
+            <div class="ds-event-list" data-part="timeline"></div>
+          </section>
+        </div>
+        <aside class="ds-aside">
+          <section class="ds-panel" aria-label="Selected node details">
+            <div class="ds-panel-head"><h3 data-part="selected-name">node_1</h3><span class="ds-small">Selected node</span></div>
+            <div class="ds-list" data-part="node-details"></div>
+            <hr class="ds-divider">
+            <div class="ds-small" data-part="queue-note">Local queue rebuilt from the committed log.</div>
+          </section>
+          <section class="ds-panel" aria-label="Failure controls concept">
+            <div class="ds-panel-head"><h3>Failure controls</h3><span class="ds-badge">Preview</span></div>
+            <div class="ds-small">Example: stop node_1, watch the election, then bring it back.</div>
+            <div class="ds-fault-buttons"><button type="button" class="ds-btn ds-danger" data-action="kill">Kill leader node_1</button><button type="button" class="ds-btn" data-action="restart" disabled>Restart node_1</button></div>
+            <hr class="ds-divider">
+            <div class="ds-list"><div class="ds-detail"><span>Election time</span><span data-part="election-time" class="ds-mono">—</span></div><div class="ds-detail"><span>Work resumed after</span><span data-part="recovery-time" class="ds-mono">—</span></div></div>
+            <div class="ds-small" style="margin-top:8px">Example timings, not benchmark measurements.</div>
+            <hr class="ds-divider">
+            <div class="ds-small">Next controls: worker kill/restart, message delay, message drop and network partitions.</div>
+          </section>
+        </aside>
+      </div>
+    </section>
+    <section data-view="results" aria-label="Benchmark results concept" hidden>
+      <div class="ds-results-shell">
+        <div class="ds-topbar"><div><h3>Compare the same experiment</h3><p class="ds-small">Same job, worker count and failure schedule for each mode.</p></div><span class="ds-badge">No measured runs loaded</span></div>
+        <div class="ds-panel"><div class="ds-panel-head"><h3>Results table</h3><span class="ds-small">Filled from recorded runs</span></div><div class="ds-table-scroll"><table><thead><tr><th>Mode</th><th>Finish time</th><th>Recovery</th><th>Tiles / sec</th><th>Retries</th><th>Correctness</th></tr></thead><tbody><tr><td>Single coordinator</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not measured</td></tr><tr><td>Raft</td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not measured</td></tr><tr><td>VSR <span class="ds-small">· later</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not implemented</td></tr><tr><td>Gossip <span class="ds-small">· later</span></td><td>—</td><td>—</td><td>—</td><td>—</td><td>Not implemented</td></tr></tbody></table></div></div>
+        <div class="ds-empty"><h3>Throughput over time</h3><p class="ds-small">Completed tiles per second, with failure and recovery events marked.</p><p class="ds-small" style="margin-top:12px">The chart appears after an experiment. No assumed performance numbers.</p></div>
+        <div class="ds-small">Recovery means useful work resumed. Election time is reported separately. Failed runs remain visible.</div>
+      </div>
+    </section>
+  </main>
+  <footer class="ds-footer"><span>Concept preview</span><span>Real UI source: node status + task state + recorded events</span><span>Sent ≠ received ≠ committed</span></footer>
+  <script>
+    (() => {
+      const root = document.getElementById('ds-lab-preview');
+      const part = name => root.querySelector('[data-part="' + name + '"]');
+      const action = name => root.querySelector('[data-action="' + name + '"]');
+      const stored = window.openai?.widgetState?.privateContent || {};
+      const settings = {width:800,height:600,tile:100,iterations:500};
+      if (stored.settings && [stored.settings.width, stored.settings.height, stored.settings.tile, stored.settings.iterations].every(Number.isFinite)) {
+        settings.width = Math.max(200, Math.min(1600, stored.settings.width));
+        settings.height = Math.max(200, Math.min(1200, stored.settings.height));
+        settings.tile = Math.max(50, Math.min(200, stored.settings.tile));
+        settings.iterations = Math.max(50, Math.min(2000, stored.settings.iterations));
+      }
+      let stage = stored.stage==='election' ? 'recovered' : ['normal','recovered','restored'].includes(stored.stage) ? stored.stage : 'normal';
+      let selected = [0,1,2].includes(stored.selected) ? stored.selected : 0;
+      let screen = stored.screen === 'results' ? 'results' : 'live';
+      let electionTimer = null;
+      const design = {spacing:'Comfortable', image:true};
+      const events = {
+        normal: [['12:00:16','worker_1','Task 29 accepted; asking the leader for another tile.'],['12:00:16','node_3','Applied the committed completion to its local queue.'],['12:00:15','node_1','Majority confirmed the entry; committed and updated the queue.'],['12:00:15','node_2','Saved the entry and sent an acknowledgement to node_1.']],
+        election: [['12:00:21','node_2','Started an election in term 8; requesting votes.'],['12:00:19','worker_1','No confirmed reply from node_1; keeping the result and retrying.'],['12:00:18','manager','Stopped node_1. The other processes are still running.']],
+        recovered: [['12:00:23','worker_1','Completion accepted by node_2; useful work resumed.'],['12:00:23','node_2','Committed pending completions with node_3.'],['12:00:22','node_2','Elected leader in term 8 with 2 of 3 votes.'],['12:00:18','manager','Stopped node_1.']],
+        restored: [['12:00:26','node_1','Saved missing entries and applied committed queue changes.'],['12:00:25','node_1','Restarted as follower; loaded its saved SQLite state.'],['12:00:23','worker_1','Completion accepted by node_2; useful work resumed.'],['12:00:22','node_2','Elected leader in term 8 with 2 of 3 votes.']]
+      };
+      function save() {
+        window.openai?.setWidgetState?.({modelContent:{preview:'Distributed Systems Lab',screen,scenario:stage,selectedNode:'node_'+(selected+1)},privateContent:{stage,selected,screen,settings:{...settings}}}).catch(() => {});
+      }
+      function jobState() {
+        const total = Math.ceil(settings.width/settings.tile)*Math.ceil(settings.height/settings.tile);
+        const base = Math.floor(total*.625);
+        const completed = Math.min(total, base + (stage==='recovered'||stage==='restored'?3:0));
+        const running = Math.min(3,total-completed);
+        return {total,completed,running,pending:total-completed-running};
+      }
+      function nodeState(index) {
+        const after = stage==='recovered'||stage==='restored';
+        const offline = index===0 && (stage==='election'||stage==='recovered');
+        const leader = stage==='normal'?0:(after?1:-1);
+        return {offline, role:offline?'Stopped':index===leader?'Leader':stage==='election'&&index===1?'Candidate':'Follower',term:stage==='normal'||offline?7:8,log:after&&!offline?141:132,commit:after&&!offline?141:132};
+      }
+      function wires() {
+        const svg = part('wires');
+        const width = svg.clientWidth;
+        if (!width) return;
+        svg.setAttribute('viewBox','0 0 '+width+' 86');
+        const x = [width/6,width/2,width*5/6];
+        const leader = stage==='normal'?0:1;
+        let markup = '<defs><marker id="ds-arrow-forward" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8Z" fill="var(--ds-accent)"/></marker><marker id="ds-arrow-back" viewBox="0 0 8 8" refX="6" refY="4" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0 L8 4 L0 8Z" fill="var(--ds-blue)"/></marker></defs>';
+        [0,1,2].filter(i=>i!==leader).forEach((i,n)=>{
+          const alive=!nodeState(i).offline && stage!=='election';
+          const a=x[leader]-7, b=x[i]-7, depth=n===0?48:82;
+          markup+='<path class="'+(alive?'ds-wire':'ds-wire-dead')+'" d="M'+a+' 2 C'+a+' '+depth+' '+b+' '+depth+' '+b+' 2"'+(alive?' marker-end="url(#ds-arrow-forward)"':'')+'/>';
+          if(alive) markup+='<path class="ds-wire-back" d="M'+(b+14)+' 2 C'+(b+14)+' '+(depth-12)+' '+(a+14)+' '+(depth-12)+' '+(a+14)+' 2" marker-end="url(#ds-arrow-back)"/>';
+        });
+        svg.innerHTML=markup;
+      }
+      function drawImage(job) {
+        const canvas=part('image'),ctx=canvas.getContext('2d');
+        if(!ctx) return;
+        const w=240,h=Math.round(w*settings.height/settings.width);
+        canvas.width=w; canvas.height=h;
+        const pixels=ctx.createImageData(w,h);
+        for(let row=0;row<h;row++) for(let col=0;col<w;col++) {
+          const cr=-2.2+3.2*col/w,ci=-1.2+2.4*row/h;
+          let zr=0,zi=0,k=0;
+          while(zr*zr+zi*zi<4 && k<55) {const next=zr*zr-zi*zi+cr;zi=2*zr*zi+ci;zr=next;k++;}
+          const p=(row*w+col)*4;
+          pixels.data[p]=k===55?14:Math.min(230,28+k*4);
+          pixels.data[p+1]=k===55?24:Math.min(220,58+k*5);
+          pixels.data[p+2]=k===55?33:Math.min(240,110+k*3);
+          pixels.data[p+3]=255;
+        }
+        ctx.putImageData(pixels,0,0);
+        const cols=Math.ceil(settings.width/settings.tile),rows=Math.ceil(settings.height/settings.tile);
+        ctx.fillStyle=getComputedStyle(canvas).backgroundColor;
+        for(let tile=job.completed;tile<job.total;tile++) {
+          ctx.globalAlpha=tile < job.completed + job.running ? 0.7 : 1;
+          ctx.fillRect(tile%cols*w/cols,Math.floor(tile/cols)*h/rows,w/cols+.5,h/rows+.5);
+        }
+        ctx.globalAlpha=1;
+        canvas.setAttribute('aria-label','Illustrative tile preview: '+job.completed+' of '+job.total+' completed');
+      }
+      function render() {
+        const focusedNode=document.activeElement?.dataset?.node;
+        const job=jobState();
+        root.querySelectorAll('[data-screen]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.screen===screen)));
+        root.querySelectorAll('[data-view]').forEach(view=>view.hidden=view.dataset.view!==screen);
+        part('nodes').innerHTML=[0,1,2].map(i=>{
+          const n=nodeState(i);
+          return '<button type="button" class="ds-node '+(n.role==='Leader'?'ds-leader':'')+' '+(n.offline?'ds-offline':'')+'" data-node="'+i+'" aria-pressed="'+(i===selected)+'" aria-label="Inspect node_'+(i+1)+', '+n.role+'"><span class="ds-node-name">node_'+(i+1)+'</span><span class="ds-role '+(n.role==='Leader'?'ds-leader-label':'')+' '+(n.offline?'ds-offline-label':'')+'">'+n.role+'</span><span class="ds-small ds-mono">Term '+n.term+'</span><span class="ds-queue">'+(n.offline?'Saved queue · offline':'Local queue · '+job.total+' tiles')+'</span></button>';
+        }).join('');
+        const n=nodeState(selected),leader=stage==='normal'?'node_1':stage==='election'?'Election in progress':'node_2';
+        part('selected-name').textContent='node_'+(selected+1);
+        const details=[['Role',n.role],['Current term',n.term],['Log length',n.log],['Committed length',n.commit],['Leader',n.offline?'Last known: node_1':leader]];
+        part('node-details').innerHTML=details.map(([label,value])=>'<div class="ds-detail"><span>'+label+'</span><span class="ds-mono">'+value+'</span></div>').join('');
+        part('queue-note').textContent=n.offline?'Last saved state. This node cannot receive messages until restarted.':'Local queue rebuilt from committed commands. Workers are separate shared processes.';
+        part('workers').innerHTML=[0,1,2].map(i=>'<div class="ds-worker"><b>worker_'+(i+1)+'</b><div class="ds-worker-state">'+(i>=job.running?'Idle':stage==='election'?'Holding result · retrying':'Rendering tile '+(job.completed+i))+'</div></div>').join('');
+        const recovering=stage==='election';
+        part('quorum').textContent=recovering?'Election in progress · 2/3 online':'Majority available · '+(stage==='recovered'?'2/3':'3/3')+' online';
+        part('quorum').className='ds-badge '+(recovering?'ds-warning':'ds-good');
+        const descriptions={normal:'node_1 is leader. Committed work is being applied on all three nodes.',election:'No elected leader yet. Workers keep their results while node_2 requests votes.',recovered:'node_2 is leader. The two surviving coordinators commit work; workers continue.',restored:'node_1 has rejoined as a follower and caught up. node_2 remains leader.'};
+        part('cluster-state').textContent=descriptions[stage];
+        part('cluster-state').className='ds-status'+(recovering?' ds-election':'');
+        part('traffic').textContent=recovering?'node_2 → node_3: request vote · workers retry coordinator requests':stage==='normal'?'node_1 → followers: entries · followers → node_1: saved ACKs':'node_2 → '+(stage==='restored'?'node_1 & node_3':'node_3')+': entries · followers → node_2: saved ACKs';
+        part('job-caption').textContent=settings.width+' × '+settings.height+' pixels · '+job.total+' tiles · '+settings.iterations+' iterations';
+        part('progress-label').textContent=job.completed+' / '+job.total+' completed';
+        part('percent').textContent=(100*job.completed/job.total).toFixed(1)+'%';
+        part('progress').setAttribute('aria-valuenow',job.completed);part('progress').setAttribute('aria-valuemax',job.total);
+        part('done-bar').style.width=100*job.completed/job.total+'%';part('running-bar').style.width=100*job.running/job.total+'%';
+        part('counts').innerHTML='<span>'+job.pending+' pending</span><span>'+job.running+' running</span><span>0 failed</span>';
+        part('timeline').innerHTML=events[stage].map(e=>'<div class="ds-event"><time>'+e[0]+'</time><span class="ds-source">'+e[1]+'</span><span class="ds-event-message">'+e[2].replace('Task 29','Task '+Math.max(0,job.completed-1))+'</span></div>').join('');
+        action('kill').disabled=stage!=='normal';action('kill').textContent=stage==='normal'?'Kill leader node_1':stage==='restored'?'node_1 restored':'node_1 stopped';
+        action('restart').disabled=stage!=='recovered';
+        part('election-time').textContent=stage==='normal'?'—':recovering?'In progress':'4.0 s';
+        part('recovery-time').textContent=stage==='normal'?'—':recovering?'Waiting':'5.0 s';
+        root.querySelectorAll('.ds-panel').forEach(panel=>panel.style.padding=design.spacing==='Compact'?'12px':'16px');
+        part('image').parentElement.hidden=!design.image;
+        part('image').parentElement.parentElement.style.gridTemplateColumns=design.image?'':'minmax(0,1fr)';
+        drawImage(job);requestAnimationFrame(wires);
+        if(focusedNode!==undefined)root.querySelector('[data-node="'+focusedNode+'"]')?.focus({preventScroll:true});
+      }
+      root.addEventListener('click',event=>{
+        const tab=event.target.closest('[data-screen]');if(tab){screen=tab.dataset.screen;render();save();return;}
+        const node=event.target.closest('[data-node]');if(node){selected=Number(node.dataset.node);render();save();return;}
+        const button=event.target.closest('[data-action]');if(!button||button.disabled)return;
+        if(button.dataset.action==='job'){const form=part('job-form');form.hidden=!form.hidden;button.setAttribute('aria-expanded',String(!form.hidden));}
+        if(button.dataset.action==='kill'&&stage==='normal'){
+          stage='election';selected=1;render();save();
+          electionTimer=setTimeout(()=>{stage='recovered';electionTimer=null;render();save();},2200);
+        }
+        if(button.dataset.action==='restart'&&stage==='recovered'){stage='restored';selected=0;render();save();}
+      });
+      part('job-form').addEventListener('submit',event=>{
+        event.preventDefault();const form=event.currentTarget;if(!form.reportValidity())return;
+        for(const key of Object.keys(settings))settings[key]=Number(form.elements.namedItem(key).value);
+        if(electionTimer)clearTimeout(electionTimer);electionTimer=null;stage='normal';selected=0;
+        form.hidden=true;action('job').setAttribute('aria-expanded','false');render();save();
+      });
+      for(const key of Object.keys(settings))part('job-form').elements.namedItem(key).value=settings[key];
+      window.addEventListener('openai:set_globals',event=>{
+        const incoming=event.detail?.globals?.widgetState?.privateContent;if(!incoming){drawImage(jobState());return;}
+        const next=['normal','election','recovered','restored'].includes(incoming.stage)?incoming.stage:'normal';
+        if(next!==stage){
+          if(electionTimer)clearTimeout(electionTimer);electionTimer=null;stage=next;
+          if(stage==='election')electionTimer=setTimeout(()=>{stage='recovered';electionTimer=null;render();save();},2200);
+        }
+        selected=[0,1,2].includes(incoming.selected)?incoming.selected:0;
+        screen=incoming.screen==='results'?'results':'live';
+        if(incoming.settings && [incoming.settings.width,incoming.settings.height,incoming.settings.tile,incoming.settings.iterations].every(Number.isFinite)){
+          settings.width=Math.max(200,Math.min(1600,incoming.settings.width));settings.height=Math.max(200,Math.min(1200,incoming.settings.height));
+          settings.tile=Math.max(50,Math.min(200,incoming.settings.tile));settings.iterations=Math.max(50,Math.min(2000,incoming.settings.iterations));
+          for(const key of Object.keys(settings))part('job-form').elements.namedItem(key).value=settings[key];
+        }
+        render();
+      });
+      render();
+      if(globalThis.ResizeObserver)new ResizeObserver(wires).observe(part('nodes'));
+      if(globalThis.Tweak){const tweak=new Tweak({container:root,onChange:render});tweak.addSelect(design,'spacing',{label:'Density',options:['Comfortable','Compact']});tweak.addToggle(design,'image',{label:'Show image preview'});}
+    })();
+  </script>
+</div>

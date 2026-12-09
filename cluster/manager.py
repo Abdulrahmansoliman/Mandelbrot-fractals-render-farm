@@ -2,6 +2,8 @@ import socket
 import time
 import json
 from uuid import uuid4
+from datetime import datetime, timezone
+from contextlib import ExitStack
 from multiprocessing import Process
 from pathlib import Path
 from threading import RLock
@@ -34,7 +36,8 @@ def run_single_node(job, listener, task_timeout, event_dir=None, run_id=None):
 
 
 class ClusterManager:
-    def __init__(self, nodes, database_dir, worker_count=3, mode="raft", job=None, task_timeout=30, events_root=None):
+    def __init__(self, nodes, database_dir, worker_count=3, mode="raft", job=None, task_timeout=30, events_root=None,
+                 simulation_id=None):
         if mode not in ("raft", "single"):
             raise ValueError("Mode must be 'raft' or 'single'")
         if not nodes or (mode == "single" and len(nodes) != 1):
@@ -49,9 +52,12 @@ class ClusterManager:
         self.job = job
         self.task_timeout = task_timeout
         self.node_processes = {}
+        self.node_startup = {}
+        self.startup_timeout = 30
         self.running = False
         self.lock = RLock()
         self.run_id = uuid4().hex
+        self.simulation_id = simulation_id or self.run_id
         root = Path(events_root) if events_root is not None else self.database_dir / "events"
         self.event_dir = root / self.run_id
         self.events = EventRecorder("manager", directory=self.event_dir, run_id=self.run_id)
@@ -69,9 +75,11 @@ class ClusterManager:
             if self.node_processes:
                 raise RuntimeError("This cluster manager has already been started")
             try:
-                configuration = {"run_id": self.run_id, "mode": self.mode, "nodes": self.nodes,
+                configuration = {"run_id": self.run_id, "simulation_id": self.simulation_id,
+                                 "started_at": datetime.now(timezone.utc).isoformat(),
+                                 "mode": self.mode, "nodes": self.nodes,
                                  "worker_count": self.worker_manager.worker_count, "task_timeout": self.task_timeout,
-                                 "job": self.job if self.mode == "single" else None}
+                                 "job": self.job}
                 try:
                     self.event_dir.mkdir(parents=True, exist_ok=True)
                     (self.event_dir / "run.json").write_text(json.dumps(configuration, indent=2), encoding="utf-8")
@@ -81,8 +89,12 @@ class ClusterManager:
                                    mode=self.mode, nodes=self.nodes, worker_count=self.worker_manager.worker_count)
                 if self.mode == "raft":
                     self.database_dir.mkdir(parents=True, exist_ok=True)
-                for node_id in self.nodes:
-                    self._start_node(node_id)
+                with ExitStack() as listeners:
+                    for node_id in self.nodes:
+                        listener = listeners.enter_context(socket.socket())
+                        self._spawn_node(node_id, listener)
+                    for node_id in self.nodes:
+                        self._wait_until_ready(node_id)
                 self.worker_manager.start()
                 self.running = True
             except BaseException:
@@ -90,29 +102,9 @@ class ClusterManager:
                 raise
 
     def _start_node(self, node_id):
-        address = urlsplit(self.nodes[node_id])
         with socket.socket() as listener:
-            if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
-                listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-            listener.bind((address.hostname, address.port))
-            listener.listen()
-            if self.mode == "raft":
-                process = Process(
-                    target=run_node,
-                    args=(node_id, self.database_dir / f"{node_id}.sqlite", self.nodes, listener),
-                    kwargs={"task_timeout": self.task_timeout, "event_dir": self.event_dir, "run_id": self.run_id},
-                    name=node_id,
-                )
-            else:
-                process = Process(
-                    target=run_single_node,
-                    args=(self.job, listener, self.task_timeout, self.event_dir, self.run_id),
-                    name=node_id,
-                )
-            process.start()
-            self.node_processes[node_id] = process
-            self.events.record("process.spawned", f"Started {node_id} (PID {process.pid}).",
-                               process_id=node_id, process_pid=process.pid, kind="coordinator", url=self.nodes[node_id])
+            self._spawn_node(node_id, listener)
+            process = self.node_processes[node_id]
             try:
                 self._wait_until_ready(node_id)
             except BaseException:
@@ -120,25 +112,71 @@ class ClusterManager:
                     process.terminate()
                 process.join()
                 raise
-        self.events.record("process.ready", f"{node_id} is ready at {self.nodes[node_id]}.",
-                           process_id=node_id, process_pid=process.pid, url=self.nodes[node_id])
+
+    def _spawn_node(self, node_id, listener):
+        address = urlsplit(self.nodes[node_id])
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        listener.bind((address.hostname, address.port))
+        listener.listen()
+        if self.mode == "raft":
+            process = Process(
+                target=run_node,
+                args=(node_id, self.database_dir / f"{node_id}.sqlite", self.nodes, listener),
+                kwargs={"task_timeout": self.task_timeout, "event_dir": self.event_dir, "run_id": self.run_id},
+                name=node_id,
+            )
+        else:
+            process = Process(
+                target=run_single_node,
+                args=(self.job, listener, self.task_timeout, self.event_dir, self.run_id),
+                name=node_id,
+            )
+        started = time.monotonic()
+        process.start()
+        self.node_processes[node_id] = process
+        self.node_startup[node_id] = {"state": "starting", "started": started}
+        self.events.record("process.spawned", f"Started {node_id} (PID {process.pid}); waiting for its HTTP server.",
+                           process_id=node_id, process_pid=process.pid, kind="coordinator", url=self.nodes[node_id])
+
+    def get_startup_status(self):
+        status = {}
+        for node_id in self.nodes:
+            info = self.node_startup.get(node_id)
+            if info is None:
+                status[node_id] = {"state": "not_started"}
+                continue
+            state = info["state"] if self.node_processes[node_id].is_alive() else "stopped"
+            elapsed = info.get("duration", time.monotonic() - info["started"])
+            status[node_id] = {"state": state, "elapsed_seconds": round(elapsed, 1)}
+        return status
 
     def _wait_until_ready(self, node_id):
-        deadline = time.monotonic() + 15
+        started = self.node_startup[node_id]["started"]
+        deadline = started + self.startup_timeout
         process = self.node_processes[node_id]
         with requests.Session() as client:
             client.trust_env = False
-            while time.monotonic() < deadline:
+            while True:
                 if not process.is_alive():
                     raise RuntimeError(f"{node_id} stopped during startup (exit code {process.exitcode})")
                 try:
                     response = client.get(f"{self.nodes[node_id].rstrip('/')}/health", timeout=0.5)
                     if response.status_code == 200:
+                        elapsed = time.monotonic() - started
+                        self.node_startup[node_id] = {"state": "ready", "started": started, "duration": elapsed}
+                        self.events.record("process.ready", f"{node_id} is ready after {elapsed:.1f}s at {self.nodes[node_id]}.",
+                                           process_id=node_id, process_pid=process.pid, url=self.nodes[node_id],
+                                           duration_ms=round(elapsed * 1000, 1))
                         return
                 except requests.RequestException:
                     pass
+                if time.monotonic() >= deadline:
+                    break
                 time.sleep(0.1)
-        raise RuntimeError(f"{node_id} did not respond to /health within 15 seconds")
+        self.events.record("process.startup_timeout", f"{node_id} did not become ready within {self.startup_timeout}s.",
+                           level="WARNING", process_id=node_id, process_pid=process.pid)
+        raise RuntimeError(f"{node_id} did not respond to /health within {self.startup_timeout} seconds")
 
     def _check_running(self):
         if not self.running:

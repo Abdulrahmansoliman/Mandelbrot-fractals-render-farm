@@ -1,3 +1,4 @@
+import errno
 import socket
 from pathlib import Path
 
@@ -26,31 +27,42 @@ def main(
     host="127.0.0.1",
     port=8080,
     task_timeout=30,
+    database_dir=None,
 ):
     if mode == "raft":
         nodes = raft_nodes
     else:
         nodes = {"node_1": "http://127.0.0.1:8000"}
 
-    database_dir = Path(__file__).resolve().parent / "data" / "raft"
-    manager = ClusterManager(
-        nodes=nodes,
-        database_dir=database_dir,
-        worker_count=worker_count,
-        mode=mode,
-        job=job,
-        task_timeout=task_timeout,
-        events_root=database_dir.parent / "events",
-    )
-    app = create_app(manager)
-
+    if database_dir is None:
+        database_dir = Path(__file__).resolve().parent / "data" / "raft"
+    database_dir = Path(database_dir).resolve()
     with socket.socket() as listener:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        listener.bind((host, port))
+        try:
+            listener.bind((host, port))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE and getattr(error, "winerror", None) != 10048:
+                raise
+            raise SystemExit(
+                f"Cannot start: {host}:{port} is already in use.\n"
+                "If another render farm is running, press Ctrl+C in its terminal, "
+                "then run python main.py again."
+            ) from None
         listener.listen()
+        manager = ClusterManager(
+            nodes=nodes,
+            database_dir=database_dir,
+            worker_count=worker_count,
+            mode=mode,
+            job=job,
+            task_timeout=task_timeout,
+            events_root=database_dir.parent / "events",
+        )
+        app = create_app(manager, auto_start=False)
         server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-        print(f"Cluster controls at http://{host}:{listener.getsockname()[1]}/docs. Press Ctrl+C to stop.", flush=True)
+        print(f"Dashboard at http://{host}:{listener.getsockname()[1]}/. API docs at /docs. Press Ctrl+C to stop.", flush=True)
         server.run(sockets=[listener])
 
 
