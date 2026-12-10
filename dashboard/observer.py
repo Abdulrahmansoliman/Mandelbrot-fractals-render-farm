@@ -1,4 +1,5 @@
 import asyncio
+import time
 from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -7,6 +8,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 
 from renderer.image_assembler import ImageAssembler
+from statistics_lab.audit import audit_state
 
 
 router = APIRouter()
@@ -24,6 +26,7 @@ def snapshot(coordinator, node=None, job_id=None):
             "worker_id": record["worker_id"],
             "completed_by": record.get("completed_by"),
             "attempt": record["attempts"],
+            "attempt_limit": record.get("attempt_limit", coordinator.queue.max_attempts),
         })
     return {
         "observed_at": datetime.now(timezone.utc).isoformat(),
@@ -33,9 +36,16 @@ def snapshot(coordinator, node=None, job_id=None):
         "log_length": len(node.logs) if node else None,
         "commit_length": node.commit_length if node else None,
         "applied_length": coordinator.applied_length if node else None,
+        "heartbeat_interval": node.heartbeat_interval if node else None,
+        "replication_ack_age": {
+            peer: max(0, time.monotonic() - received_at)
+            for peer, (term, received_at) in node.replication_acks.items()
+            if term == node.current_term and node.current_role == "Leader"
+        } if node else {},
         "job_id": coordinator.job_id if node else job_id,
         "job": deepcopy(coordinator.job),
         "counts": counts,
+        "max_attempts": coordinator.queue.max_attempts,
         "tasks": tasks,
     }
 
@@ -68,3 +78,11 @@ async def get_tile(request: Request, task_id: int, job_id: str = Query(min_lengt
         job, record = read_tile(coordinator, job_id, task_id, current_job_id)
     png = await asyncio.to_thread(ImageAssembler(job).tile_to_png, record)
     return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/dashboard/audit")
+async def get_audit(request: Request):
+    coordinator = request.app.state.coordinator
+    node = getattr(request.app.state, "node", None)
+    with nullcontext() if node else coordinator.lock:
+        return audit_state(coordinator, node)

@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+import time
 
 import requests
 from fastapi import HTTPException
@@ -21,7 +22,7 @@ class DashboardGateway:
         node_id, process = item
         result = {"node_id": node_id, **process, "reachable": False, "state": None}
         if not process["alive"]:
-            result["error"] = "Process stopped"
+            result["error"] = "Process has not started yet" if process.get("startup_state") == "not_started" else "Process stopped"
             return result
         try:
             response = self._request(node_id, "GET", "/dashboard/snapshot", timeout=2)
@@ -38,6 +39,7 @@ class DashboardGateway:
         return result
 
     def get_state(self):
+        sample_started = time.monotonic()
         cluster = self.manager.get_status()
         with ThreadPoolExecutor(max_workers=len(cluster["nodes"]) or 1) as pool:
             nodes = list(pool.map(self._observe_node, cluster["nodes"].items()))
@@ -47,10 +49,13 @@ class DashboardGateway:
         with_job = [node for node in observed if node["state"]["job"] is not None]
         source = max(with_job, key=lambda node: (node["state"]["applied_length"] or 0,
                                                node["state"]["role"] == "Leader"), default=None)
+        network = self.manager.network.get_status()
+        recovery = self.manager.recovery.observe(nodes, network, sample_started) if cluster["mode"] == "raft" else None
         return {
             "run_id": cluster["run_id"], "mode": cluster["mode"],
             "observed_at": datetime.now(timezone.utc).isoformat(),
             "nodes": nodes, "workers": cluster["workers"],
+            "network": network, "recovery": recovery,
             "leader_id": leader["node_id"] if leader else None,
             "preview_source": source["node_id"] if source else None,
             "preview": source["state"] if source else None,
@@ -58,7 +63,7 @@ class DashboardGateway:
 
     def leader_request(self, method, path, **kwargs):
         state = self.get_state()
-        if state["mode"] != "raft":
+        if state["mode"] != "raft" and path in ("/jobs", "/jobs/image"):
             raise HTTPException(409, "Job submission and final download currently use Raft mode")
         if state["leader_id"] is None:
             raise HTTPException(503, "No leader is currently reachable. Wait for an election and retry.")

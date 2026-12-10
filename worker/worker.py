@@ -5,14 +5,21 @@ from uuid import uuid4
 import requests
 
 from events import EventRecorder
+from demo_timing import DemoTiming
 from events.context import new_message_headers, trace_from_headers
 from renderer.mandelbrot import MandelbrotRenderer
+from network.client import FaultyHttpClient
+from network.faults import FaultController
 
 
 class Worker:
-    def __init__(self, worker_id, coordinator_url, events=None):
+    def __init__(self, worker_id, coordinator_url, events=None, speed_factor=1, network_path=None, coordinator_nodes=None):
         self.id = worker_id
+        self.timing = DemoTiming(speed_factor)
         self.events = events or EventRecorder(worker_id)
+        self.coordinator_nodes = coordinator_nodes or {}
+        faults = FaultController(network_path, self.coordinator_nodes) if network_path is not None else None
+        self.network = FaultyHttpClient(faults, self.events)
         if isinstance(coordinator_url, str):
             self.raft = False
             urls = [coordinator_url]
@@ -39,7 +46,7 @@ class Worker:
         self.failed_tasks = 0
 
     def _request_with_retry(self, method, path, payload=None):
-        retry_delay = 1
+        retry_delay = self.timing.scale(1)
         failed_requests = 0
         operation_id = uuid4().hex
         with requests.Session() as client:
@@ -58,17 +65,23 @@ class Worker:
                     tried_urls.add(url)
                     headers = new_message_headers(operation_id)
                     fields = trace_from_headers(headers)
-                    fields.update(sender=self.id, receiver=url, method=method, path=path)
+                    receiver = next((node for node, address in self.coordinator_nodes.items() if address.rstrip("/") == url), url)
+                    fields.update(sender=self.id, receiver=receiver, method=method, path=path)
                     if payload:
                         fields.update(task_id=payload.get("task_id"), attempt=payload.get("attempt"))
                     self.events.record("network.send_started", f"Sending {method} {path} to {url}.", level="DEBUG", **fields)
                     started = time.monotonic()
+                    if method != "GET":
+                        self.timing.delay_message(self.events, **fields)
                     try:
-                        response = client.request(method, f"{url}{path}", json=payload, headers=headers, timeout=(2, 15))
-                    except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+                        response = self.network.request(client, method, f"{url}{path}", self.id, receiver, fields,
+                                                        json=payload, headers=headers,
+                                                        timeout=(self.timing.scale(2), self.timing.scale(15)))
+                    except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as error:
                         failed_requests += 1
-                        self.events.record("network.send_failed", f"No confirmed reply from {url}{path}; delivery is uncertain. Retrying.",
-                                           level="WARNING" if failed_requests == 1 else "DEBUG", delivery="uncertain", **fields)
+                        self.events.record("network.send_failed", f"No confirmed reply from {url}{path}: {error}. Retrying.",
+                                           level="WARNING" if failed_requests == 1 else "DEBUG",
+                                           delivery=getattr(error, "delivery", "uncertain"), **fields)
                         continue
                     self.events.record("network.http_response", f"Received HTTP {response.status_code} from {url}{path}.",
                                        level="DEBUG", http_status=response.status_code,
@@ -95,7 +108,7 @@ class Worker:
                                    operation_id=operation_id, path=path, delay_seconds=retry_delay)
                 pause = random.uniform(retry_delay * 0.8, retry_delay)
                 time.sleep(pause)
-                retry_delay = min(retry_delay * 2, 5)
+                retry_delay = min(retry_delay * 2, self.timing.scale(5))
 
     def request_task(self):
         assignment = self._request_with_retry("POST", "/tasks/request", {"worker_id": self.id})
@@ -143,6 +156,13 @@ class Worker:
         if task is None:
             return False
 
+        if self.timing.assignment_pause:
+            self.events.record("demo.assignment_pause",
+                               f"Demo pacing: keeping task {task['task_id']} assigned for {self.timing.assignment_pause:g}s before rendering.",
+                               task_id=task["task_id"], attempt=self.attempt,
+                               delay_seconds=self.timing.assignment_pause, speed_factor=self.timing.speed_factor)
+            time.sleep(self.timing.assignment_pause)
+
         started = time.monotonic()
         self.events.record("task.render_started", f"Rendering task {task['task_id']}, attempt {self.attempt}.",
                            task_id=task["task_id"], attempt=self.attempt)
@@ -162,12 +182,12 @@ class Worker:
 
     def run(self):
         waiting = False
-        idle_delay = 2
+        idle_delay = self.timing.scale(2)
         while True:
             handled_task = self.run_once()
             if handled_task:
                 waiting = False
-                idle_delay = 2
+                idle_delay = self.timing.scale(2)
                 continue
 
             if self.raft:
@@ -191,4 +211,4 @@ class Worker:
                 self.events.record("worker.waiting", "No task available right now; waiting for work or job completion.")
                 waiting = True
             time.sleep(idle_delay)
-            idle_delay = min(idle_delay * 2, 10)
+            idle_delay = min(idle_delay * 2, self.timing.scale(10))

@@ -11,9 +11,9 @@ nodes = {
 
 
 def run_node(node_id, database_path, nodes, listener, election_timeout=(3, 5), task_timeout=30, max_attempts=3,
-             event_dir=None, run_id=None):
+             event_dir=None, run_id=None, network_path=None, speed_factor=1):
     app = create_app(node_id, database_path, nodes, election_timeout, task_timeout=task_timeout, max_attempts=max_attempts,
-                     event_dir=event_dir, run_id=run_id)
+                     event_dir=event_dir, run_id=run_id, network_path=network_path, speed_factor=speed_factor)
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     server.run(sockets=[listener])
 

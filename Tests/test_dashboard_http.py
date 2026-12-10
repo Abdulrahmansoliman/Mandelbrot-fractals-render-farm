@@ -12,8 +12,8 @@ from Tests.test_cluster_manager import free_addresses, post_control, running_con
 from Tests.test_raft_cluster import wait_for_leader, wait_for_status
 
 
-def wait_for_dashboard(client, url, predicate):
-    deadline = time.monotonic() + 30
+def wait_for_dashboard(client, url, predicate, timeout=30):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         response = client.get(f"{url}/dashboard/state", timeout=5)
         response.raise_for_status()

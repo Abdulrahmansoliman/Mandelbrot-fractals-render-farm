@@ -1,11 +1,12 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictInt
 
 from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
+from demo_timing import DemoTiming
 from events import EventRecorder
 from dashboard.observer import router as observer_router
 from events.context import add_request_tracing, message_fields
@@ -18,7 +19,10 @@ from protocols.Raft.message import (
 )
 from protocols.Raft.node import RaftNode
 from protocols.raft_coordinator import QUEUE_COMMANDS, RaftCoordinator
-from task.errors import InvalidResultError, TaskNotFoundError
+from task.errors import InvalidResultError, TaskNotFoundError, TaskRetryConflictError
+from task.requests import FailedTaskRetry
+from network.client import NetworkFault
+from network.faults import FaultController
 
 
 class WorkerRequest(BaseModel):
@@ -32,7 +36,9 @@ class TaskCompletion(WorkerRequest):
 
 
 def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5, task_timeout=30, max_attempts=3,
-               event_dir=None, run_id=None):
+               event_dir=None, run_id=None, network_path=None, speed_factor=1):
+    timing = DemoTiming(speed_factor)
+
     async def check_task_timeouts(coordinator):
         while True:
             await asyncio.sleep(0.5)
@@ -43,21 +49,31 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
 
     @asynccontextmanager
     async def lifespan(app):
-        node = RaftNode(node_id, database_path, nodes, election_timeout)
+        node = RaftNode(node_id, database_path, nodes, tuple(timing.scale(value) for value in election_timeout))
         node.events = EventRecorder(node_id, directory=event_dir, run_id=run_id)
         node.transport.events = node.events
+        node.transport.network.events = node.events
+        node.transport.timing = timing
+        node.transport.request_timeout = timing.scale(node.transport.request_timeout)
+        if network_path is not None:
+            node.transport.network.faults = FaultController(network_path, nodes)
         try:
             coordinator = RaftCoordinator(
                 raft_node=node,
                 max_attempts=max_attempts,
-                commit_timeout=commit_timeout,
-                task_timeout=task_timeout,
+                commit_timeout=timing.scale(commit_timeout),
+                task_timeout=timing.scale(task_timeout),
             )
             coordinator.apply_committed_entries(replay=True)
             node.on_commit = coordinator.apply_committed_entries
             node.events.record("node.state_loaded",
                                f"Started as follower; restored {len(node.logs)} log entries, {node.commit_length} committed, from SQLite.",
                                replay=True, term=node.current_term, log_length=len(node.logs), commit_length=node.commit_length)
+            if coordinator.job is not None:
+                counts = {status: group["count"] for status, group in coordinator.get_status()["tasks"].items()}
+                detail = ", ".join(f"{count} {status.lower()}" for status, count in counts.items())
+                node.events.record("queue.restored", f"Rebuilt local queue from committed log: {detail}.",
+                                   job_id=coordinator.job_id, counts=counts, applied_length=coordinator.applied_length)
         except Exception:
             node.close()
             node.events.close()
@@ -157,6 +173,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
     @app.post("/tasks/request")
     async def request_task(request: WorkerRequest):
         node = app.state.node
+        check_worker_link(request.worker_id)
         node.events.record("network.message_received", f"Received a task request from {request.worker_id}.",
                            level="DEBUG", message_type="TaskRequest", sender=request.worker_id, receiver=node_id)
         coordinator = app.state.coordinator
@@ -172,6 +189,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
     @app.post("/tasks/complete")
     async def complete_task(request: TaskCompletion):
         node = app.state.node
+        check_worker_link(request.worker_id)
         node.events.record("network.message_received", f"Received result for task {request.task_id} from {request.worker_id}.",
                            message_type="TaskCompletion", sender=request.worker_id, receiver=node_id,
                            task_id=request.task_id, attempt=request.attempt)
@@ -194,8 +212,22 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 "leader_url": nodes.get(node.current_leader),
             }) from error
 
+    @app.post("/tasks/{task_id}/retry")
+    async def retry_failed_task(request: FailedTaskRetry, task_id: int = Path(ge=0)):
+        node = app.state.node
+        try:
+            return await app.state.coordinator.retry_failed_task(task_id, request.job_id, request.attempt)
+        except TaskNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        except TaskRetryConflictError as error:
+            raise HTTPException(409, str(error)) from error
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(503, {"message": str(error), "leader_id": node.current_leader,
+                                      "leader_url": nodes.get(node.current_leader)}) from error
+
     @app.get("/jobs/status")
-    async def get_job_status():
+    async def get_job_status(http: Request):
+        check_worker_link(http.headers.get("X-Raft-Sender"))
         node = app.state.node
         coordinator = app.state.coordinator
         try:
@@ -206,6 +238,12 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 "leader_id": node.current_leader,
                 "leader_url": nodes.get(node.current_leader),
             }) from error
+
+    def check_worker_link(worker_id):
+        try:
+            app.state.node.transport.network.check(worker_id, node_id, phase="receive")
+        except NetworkFault as error:
+            raise HTTPException(503, str(error)) from error
 
     @app.get("/jobs/image", response_class=Response, responses={200: {"content": {"image/png": {}}}})
     async def get_image(download: bool = False):
@@ -231,7 +269,11 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
         })
 
     @app.post("/raft/broadcast", status_code=202)
-    async def broadcast_message(request: BroadcastRequest, forwarded: bool = False):
+    async def broadcast_message(request: BroadcastRequest, http: Request, forwarded: bool = False):
+        try:
+            app.state.node.transport.network.check(http.headers.get("X-Raft-Sender"), node_id, phase="receive")
+        except NetworkFault as error:
+            raise HTTPException(503, str(error)) from error
         app.state.node.events.record("network.message_received", "Received a broadcast request.",
                                      level="DEBUG", message_type="Broadcast", receiver=node_id, forwarded=forwarded)
         if isinstance(request.msg, dict) and request.msg.get("type") in QUEUE_COMMANDS:
@@ -243,6 +285,10 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
 
     @app.post("/raft/messages", status_code=202)
     async def receive_message(message: RequestVoteMessage | RequestVoteResultMessage | AppendEntriesMessage | AppendEntriesResultMessage):
+        try:
+            app.state.node.transport.network.check(message.node_id, node_id, phase="receive", fields=message_fields(message))
+        except NetworkFault as error:
+            raise HTTPException(503, str(error)) from error
         node = app.state.node
         if message.node_id not in nodes:
             raise HTTPException(status_code=400, detail="Unknown node ID")

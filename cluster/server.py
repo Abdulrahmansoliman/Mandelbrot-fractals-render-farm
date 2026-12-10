@@ -2,9 +2,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel
+from fastapi.responses import JSONResponse
+from statistics_lab.benchmark import BenchmarkService
+from statistics_lab.routes import install_statistics
 from cluster.simulation import SimulationManager, SimulationSettings
 from coordinator.job import RenderJob
 from dashboard.routes import install_dashboard
+from cluster.network_routes import install_network_routes
 
 
 class RunRequest(BaseModel):
@@ -18,6 +22,7 @@ class NewSimulation(SimulationSettings):
 
 def create_app(manager, auto_start=True):
     simulation = SimulationManager(manager)
+    benchmarks = BenchmarkService(simulation)
 
     @asynccontextmanager
     async def lifespan(app):
@@ -26,11 +31,21 @@ def create_app(manager, auto_start=True):
                 simulation.start_initial()
             yield
         finally:
+            benchmarks.close()
             simulation.stop()
 
     app = FastAPI(lifespan=lifespan)
     app.state.simulation = simulation
+    app.state.benchmarks = benchmarks
+    install_statistics(app, benchmarks, simulation.events_root)
+
+    @app.middleware("http")
+    async def protect_comparison(request, call_next):
+        if simulation.benchmark_running and request.method != "GET" and not request.url.path.startswith("/benchmarks/"):
+            return JSONResponse({"detail": "A comparison is running. Cancel it or wait before changing the live simulation."}, status_code=409)
+        return await call_next(request)
     install_dashboard(app, simulation)
+    install_network_routes(app, simulation)
 
     @app.get("/simulation")
     def simulation_status():
@@ -61,18 +76,23 @@ def create_app(manager, auto_start=True):
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
 
+    @app.post("/simulation/chaos/cancel")
+    def cancel_chaos(request: RunRequest):
+        try:
+            return simulation.cancel_chaos(request.run_id)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+
     @app.get("/events")
     def get_events(after: int = Query(default=0, ge=0), limit: int = Query(default=100, ge=1, le=500)):
         try:
-            with simulation.access() as current:
-                return current.get_events(after, limit)
+            return simulation.observe().get_events(after, limit)
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
 
     @app.get("/cluster/status")
     def get_status():
-        with simulation.access() as current:
-            return current.get_status()
+        return simulation.observe().get_status()
 
     @app.post("/nodes/{node_id}/kill")
     def kill_node(node_id: str):

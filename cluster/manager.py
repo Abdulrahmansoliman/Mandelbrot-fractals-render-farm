@@ -19,6 +19,8 @@ from protocols.single_coordinator import SingleCoordinator
 from worker.worker_manager import WorkerManager
 from events import EventRecorder
 from events.reader import EventReader
+from network.faults import FaultController
+from dashboard.recovery import RecoveryMonitor
 
 
 def run_single_node(job, listener, task_timeout, event_dir=None, run_id=None):
@@ -29,6 +31,8 @@ def run_single_node(job, listener, task_timeout, event_dir=None, run_id=None):
     server = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
     try:
         events.record("node.started", "Single coordinator started with an in-memory queue.")
+        events.record("queue.command_applied", f"Created in-memory job with {len(protocol.queue.tasks)} tasks.",
+                      command_type="CREATE_JOB", protocol="single", job=job, replay=False)
         server.run(sockets=[listener])
     finally:
         events.record("node.stopped", "Single coordinator stopped.")
@@ -37,13 +41,15 @@ def run_single_node(job, listener, task_timeout, event_dir=None, run_id=None):
 
 class ClusterManager:
     def __init__(self, nodes, database_dir, worker_count=3, mode="raft", job=None, task_timeout=30, events_root=None,
-                 simulation_id=None):
+                 simulation_id=None, speed_factor=1):
         if mode not in ("raft", "single"):
             raise ValueError("Mode must be 'raft' or 'single'")
         if not nodes or (mode == "single" and len(nodes) != 1):
             raise ValueError("Provide node addresses; single mode needs exactly one node")
         if worker_count < 1:
             raise ValueError("Worker count must be at least 1")
+        if type(speed_factor) is not int or speed_factor not in (1, 3, 6):
+            raise ValueError("Speed factor must be 1, 3 or 6")
         if mode == "single":
             job = RenderJob.model_validate(job).model_dump(mode="json")
         self.mode = mode
@@ -51,26 +57,34 @@ class ClusterManager:
         self.database_dir = Path(database_dir)
         self.job = job
         self.task_timeout = task_timeout
+        self.speed_factor = speed_factor
         self.node_processes = {}
         self.node_startup = {}
         self.startup_timeout = 30
         self.running = False
         self.lock = RLock()
+        self.observation_lock = RLock()
         self.run_id = uuid4().hex
         self.simulation_id = simulation_id or self.run_id
         root = Path(events_root) if events_root is not None else self.database_dir / "events"
         self.event_dir = root / self.run_id
         self.events = EventRecorder("manager", directory=self.event_dir, run_id=self.run_id)
         self.event_reader = EventReader(self.event_dir, self.run_id)
+        self.recovery = RecoveryMonitor(self.events)
+        self.network = FaultController(self.event_dir / "network.json", self.nodes,
+                                       [f"worker_{index + 1}" for index in range(worker_count)])
+        self.network.initialize()
         self.reported_exits = set()
 
         addresses = list(self.nodes.values())
         if mode == "raft":
-            self.worker_manager = WorkerManager(worker_count, addresses, self.event_dir, self.run_id, self.events)
+            self.worker_manager = WorkerManager(worker_count, addresses, self.event_dir, self.run_id, self.events,
+                                                speed_factor=speed_factor, network_path=self.network.path, coordinator_nodes=self.nodes)
         else:
-            self.worker_manager = WorkerManager(worker_count, addresses[0], self.event_dir, self.run_id, self.events)
+            self.worker_manager = WorkerManager(worker_count, addresses[0], self.event_dir, self.run_id, self.events,
+                                                speed_factor=speed_factor, network_path=self.network.path, coordinator_nodes=self.nodes)
 
-    def start(self):
+    def start(self, start_workers=True):
         with self.lock:
             if self.node_processes:
                 raise RuntimeError("This cluster manager has already been started")
@@ -79,7 +93,7 @@ class ClusterManager:
                                  "started_at": datetime.now(timezone.utc).isoformat(),
                                  "mode": self.mode, "nodes": self.nodes,
                                  "worker_count": self.worker_manager.worker_count, "task_timeout": self.task_timeout,
-                                 "job": self.job}
+                                 "speed_factor": self.speed_factor, "job": self.job}
                 try:
                     self.event_dir.mkdir(parents=True, exist_ok=True)
                     (self.event_dir / "run.json").write_text(json.dumps(configuration, indent=2), encoding="utf-8")
@@ -95,7 +109,8 @@ class ClusterManager:
                         self._spawn_node(node_id, listener)
                     for node_id in self.nodes:
                         self._wait_until_ready(node_id)
-                self.worker_manager.start()
+                if start_workers:
+                    self.worker_manager.start()
                 self.running = True
             except BaseException:
                 self.stop()
@@ -123,30 +138,35 @@ class ClusterManager:
             process = Process(
                 target=run_node,
                 args=(node_id, self.database_dir / f"{node_id}.sqlite", self.nodes, listener),
-                kwargs={"task_timeout": self.task_timeout, "event_dir": self.event_dir, "run_id": self.run_id},
+                kwargs={"task_timeout": self.task_timeout, "event_dir": self.event_dir, "run_id": self.run_id,
+                        "network_path": self.network.path, "speed_factor": self.speed_factor},
                 name=node_id,
             )
         else:
             process = Process(
                 target=run_single_node,
-                args=(self.job, listener, self.task_timeout, self.event_dir, self.run_id),
+                args=(self.job, listener, self.task_timeout * self.speed_factor, self.event_dir, self.run_id),
                 name=node_id,
             )
         started = time.monotonic()
         process.start()
-        self.node_processes[node_id] = process
-        self.node_startup[node_id] = {"state": "starting", "started": started}
+        with self.observation_lock:
+            self.node_processes[node_id] = process
+            self.node_startup[node_id] = {"state": "starting", "started": started}
         self.events.record("process.spawned", f"Started {node_id} (PID {process.pid}); waiting for its HTTP server.",
                            process_id=node_id, process_pid=process.pid, kind="coordinator", url=self.nodes[node_id])
 
     def get_startup_status(self):
+        with self.observation_lock:
+            processes = self.node_processes.copy()
+            startup = self.node_startup.copy()
         status = {}
         for node_id in self.nodes:
-            info = self.node_startup.get(node_id)
+            info = startup.get(node_id)
             if info is None:
                 status[node_id] = {"state": "not_started"}
                 continue
-            state = info["state"] if self.node_processes[node_id].is_alive() else "stopped"
+            state = info["state"] if processes[node_id].is_alive() else "stopped"
             elapsed = info.get("duration", time.monotonic() - info["started"])
             status[node_id] = {"state": state, "elapsed_seconds": round(elapsed, 1)}
         return status
@@ -164,7 +184,8 @@ class ClusterManager:
                     response = client.get(f"{self.nodes[node_id].rstrip('/')}/health", timeout=0.5)
                     if response.status_code == 200:
                         elapsed = time.monotonic() - started
-                        self.node_startup[node_id] = {"state": "ready", "started": started, "duration": elapsed}
+                        with self.observation_lock:
+                            self.node_startup[node_id] = {"state": "ready", "started": started, "duration": elapsed}
                         self.events.record("process.ready", f"{node_id} is ready after {elapsed:.1f}s at {self.nodes[node_id]}.",
                                            process_id=node_id, process_pid=process.pid, url=self.nodes[node_id],
                                            duration_ms=round(elapsed * 1000, 1))
@@ -224,24 +245,34 @@ class ClusterManager:
             return self.worker_manager.restart(worker_id)
 
     def get_status(self):
-        with self.lock:
-            nodes = {}
-            for node_id, process in self.node_processes.items():
-                if not process.is_alive():
-                    self._record_exit(node_id, process)
-                nodes[node_id] = {
-                    "url": self.nodes[node_id],
-                    "pid": process.pid,
-                    "alive": process.is_alive(),
-                    "exit_code": process.exitcode,
-                }
-            return {"mode": self.mode, "run_id": self.run_id, "nodes": nodes, "workers": self.worker_manager.get_status()}
+        with self.observation_lock:
+            processes = self.node_processes.copy()
+            startup = self.node_startup.copy()
+        nodes = {}
+        for node_id in self.nodes:
+            process = processes.get(node_id)
+            alive = process is not None and process.is_alive()
+            startup_state = "not_started"
+            if process is not None:
+                startup_state = startup.get(node_id, {}).get("state", "starting") if alive else "stopped"
+            if process is not None and not alive:
+                self._record_exit(node_id, process)
+            nodes[node_id] = {
+                "url": self.nodes[node_id],
+                "pid": process.pid if process else None,
+                "alive": alive,
+                "exit_code": process.exitcode if process else None,
+                "startup_state": startup_state,
+            }
+        return {"mode": self.mode, "run_id": self.run_id, "nodes": nodes, "workers": self.worker_manager.get_status()}
 
     def _record_exit(self, node_id, process):
-        if process.pid not in self.reported_exits:
+        with self.observation_lock:
+            if process.pid in self.reported_exits:
+                return
             self.reported_exits.add(process.pid)
-            self.events.record("process.exit_observed", f"Observed {node_id} exit with code {process.exitcode}.",
-                               process_id=node_id, process_pid=process.pid, exit_code=process.exitcode, kind="coordinator")
+        self.events.record("process.exit_observed", f"Observed {node_id} exit with code {process.exitcode}.",
+                           process_id=node_id, process_pid=process.pid, exit_code=process.exitcode, kind="coordinator")
 
     def get_events(self, after=0, limit=100):
         self.get_status()
@@ -250,6 +281,7 @@ class ClusterManager:
     def stop(self):
         with self.lock:
             self.running = False
+            self.events.record("cluster.stopping", "Stopping the cluster processes.")
             try:
                 self.worker_manager.stop()
             finally:

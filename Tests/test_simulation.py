@@ -47,7 +47,9 @@ def test_simulation():
             info = client.get(url + "/simulation", timeout=3).json()
             assert info["phase"] == "stopped"
             assert manager.node_processes == {}
-            assert client.get(url + "/dashboard/state", timeout=3).json()["nodes"] == []
+            initial_nodes = client.get(url + "/dashboard/state", timeout=3).json()["nodes"]
+            assert len(initial_nodes) == 3
+            assert all(node["startup_state"] == "not_started" for node in initial_nodes)
             payload = {"run_id": info["run_id"], "worker_count": 7, "task_timeout": 30,
                        "job": {"width": 20, "height": 16, "tile_size": 8, "max_iterations": 10}}
             assert client.post(url + "/simulation/new", json={**payload, "worker_count": 0}, timeout=3).status_code == 422
