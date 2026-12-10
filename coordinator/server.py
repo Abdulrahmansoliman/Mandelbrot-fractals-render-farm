@@ -2,10 +2,11 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Path
 from pydantic import BaseModel
 
-from task.errors import InvalidResultError, TaskNotFoundError
+from task.errors import InvalidResultError, TaskNotFoundError, TaskRetryConflictError
+from task.requests import FailedTaskRetry
 from events.context import add_request_tracing
 from dashboard.observer import router as observer_router
 
@@ -80,6 +81,17 @@ def create_app(protocol, worker_manager=None):
         protocol.events.record("network.message_received", f"Received a task request from {request.worker_id}.",
                                level="DEBUG", message_type="TaskRequest", sender=request.worker_id)
         return protocol.request_task(request.worker_id)
+
+    @app.post("/tasks/{task_id}/retry")
+    def retry_failed_task(request: FailedTaskRetry, task_id: int = Path(ge=0)):
+        if request.job_id != app.state.preview_job_id:
+            raise HTTPException(409, "The job changed; refresh before retrying a failed task")
+        try:
+            return protocol.retry_failed_task(task_id, request.attempt)
+        except TaskNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        except TaskRetryConflictError as error:
+            raise HTTPException(409, str(error)) from error
 
     @app.post("/tasks/complete")
     def complete_task(request: CompletionRequest):

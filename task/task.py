@@ -1,4 +1,5 @@
 from collections import deque
+from task.errors import TaskNotFoundError, TaskRetryConflictError
 class Task:
     
     def __init__(self, max_attempts):
@@ -66,7 +67,7 @@ class Task:
         if self.tasks[task_id]["status"] != "RUNNING":
             raise ValueError("Task isn't in running tasks, it's either finished or pending")
                 
-        if self.tasks[task_id]["attempts"]< self.max_attempts:
+        if self.tasks[task_id]["attempts"] < self.tasks[task_id].get("attempt_limit", self.max_attempts):
             return False
         
         self.dead.append(task_id)
@@ -99,10 +100,34 @@ class Task:
         if self.tasks[task_id]["status"] != "RUNNING":
             raise ValueError("Task isn't in running tasks, only running ones can be retried")
         
-        if self.tasks[task_id]["attempts"] >= self.max_attempts:
+        if self.tasks[task_id]["attempts"] >= self.tasks[task_id].get("attempt_limit", self.max_attempts):
             return self.fail_task(task_id)
         self.tasks[task_id]["status"] = "PENDING"
         self.tasks[task_id]["worker_id"] = None
 
         self.pending.append(task_id)   
+        return True
+
+    def check_failed_retry(self, task_id, attempt):
+        record = self.tasks.get(task_id)
+        if record is None:
+            raise TaskNotFoundError("Task not found")
+        if record.get("last_retried_attempt") == attempt:
+            return False
+        if record["status"] != "FAILED" or record["attempts"] != attempt:
+            raise TaskRetryConflictError("This failed attempt changed; refresh the task before retrying")
+        return True
+
+    def retry_failed_task(self, task_id, attempt):
+        if not self.check_failed_retry(task_id, attempt):
+            return False
+        record = self.tasks[task_id]
+        self.dead.remove(task_id)
+        record["status"] = "PENDING"
+        record["worker_id"] = None
+        record["result"] = None
+        record["attempt_limit"] = record["attempts"] + self.max_attempts
+        record["last_retried_attempt"] = attempt
+        record.pop("deadline", None)
+        self.pending.append(task_id)
         return True

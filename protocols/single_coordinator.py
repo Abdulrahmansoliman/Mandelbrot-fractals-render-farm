@@ -18,6 +18,7 @@ class SingleCoordinator:
         self.task_timeout = task_timeout
         self.deadlines = {}
         self.events = EventRecorder("single_coordinator")
+        self.job_terminal_recorded = False
 
     def expire_tasks(self):
         with self.lock:
@@ -34,6 +35,16 @@ class SingleCoordinator:
                 self.events.record("queue.command_applied", f"Task {task_id} timed out: {record['status']}.",
                                    protocol="single", command_type="EXPIRE_TASK", task_id=task_id,
                                    worker_id=worker_id, attempt=record["attempts"], task_status=record["status"], replay=False)
+        self._record_terminal()
+
+    def _record_terminal(self):
+        if not self.job_terminal_recorded and self.queue.tasks and all(
+            record["status"] in ("COMPLETED", "FAILED") for record in self.queue.tasks.values()
+        ):
+            self.job_terminal_recorded = True
+            completed = sum(record["status"] == "COMPLETED" for record in self.queue.tasks.values())
+            self.events.record("job.finished", f"Job finished: {completed} completed, {len(self.queue.tasks) - completed} failed.",
+                               protocol="single", completed_count=completed, failed_count=len(self.queue.tasks) - completed)
 
     def get_status(self):
         with self.lock:
@@ -79,6 +90,19 @@ class SingleCoordinator:
                 "attempt": self.queue.tasks[task["task_id"]]["attempts"],
             }
 
+    def retry_failed_task(self, task_id, attempt):
+        with self.lock:
+            changed = self.queue.retry_failed_task(task_id, attempt)
+            record = self.queue.tasks[task_id]
+            if changed:
+                self.job_terminal_recorded = False
+                self.events.record("queue.command_applied",
+                                   f"Task {task_id} moved from DLQ to pending; {self.queue.max_attempts} new attempts allowed, next attempt {record['attempts'] + 1}.",
+                                   protocol="single", command_type="RETRY_FAILED_TASK", task_id=task_id,
+                                   attempt=attempt, task_status="PENDING", replay=False)
+            return {"task_id": task_id, "status": "requeued" if changed else "already_requeued",
+                    "attempt_limit": record["attempt_limit"]}
+
     def complete_task(self, task_id, worker_id, result, attempt):
         with self.lock:
             self._expire_tasks()
@@ -108,4 +132,5 @@ class SingleCoordinator:
                 self.events.record("queue.command_applied", f"Accepted completion of task {task_id} from {worker_id}.",
                                    protocol="single", command_type="COMPLETE_TASK", task_id=task_id,
                                    worker_id=worker_id, attempt=attempt, task_status="COMPLETED", replay=False)
+                self._record_terminal()
             return accepted

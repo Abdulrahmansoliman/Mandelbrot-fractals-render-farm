@@ -5,12 +5,12 @@ from copy import deepcopy
 
 from coordinator.job import ImageNotReadyError, JobAlreadyExistsError, JobNotFoundError, RenderJob
 from renderer.image_assembler import ImageAssembler
-from task.errors import InvalidResultError, TaskNotFoundError
+from task.errors import InvalidResultError, TaskNotFoundError, TaskRetryConflictError
 from task.task import Task
 from tile_generator.tile_generator import TileGenerator
 
 
-QUEUE_COMMANDS = ("CREATE_JOB", "SYNC_QUEUE", "ASSIGN_TASK", "COMPLETE_TASK", "EXPIRE_TASK")
+QUEUE_COMMANDS = ("CREATE_JOB", "SYNC_QUEUE", "ASSIGN_TASK", "COMPLETE_TASK", "EXPIRE_TASK", "RETRY_FAILED_TASK")
 
 
 class RaftCoordinator:
@@ -145,11 +145,26 @@ class RaftCoordinator:
             self.queue.retry_task(command["task_id"])
             record.pop("deadline", None)
 
+        elif command_type == "RETRY_FAILED_TASK":
+            if command["job_id"] != self.job_id:
+                return
+            try:
+                changed = self.queue.retry_failed_task(command["task_id"], command["attempt"])
+            except (TaskNotFoundError, TaskRetryConflictError):
+                return
+            if not changed:
+                return
+            self.job_terminal_recorded = False
+
         else:
             raise ValueError(f"Unknown command type: {command_type}")
 
         if command_type == "CREATE_JOB":
             detail = f"CREATE_JOB -> {len(self.queue.tasks)} pending tasks"
+        elif command_type == "RETRY_FAILED_TASK":
+            record = self.queue.tasks[command["task_id"]]
+            detail = (f"Task {command['task_id']} moved from DLQ to pending; "
+                      f"{self.queue.max_attempts} new attempts allowed, next attempt {record['attempts'] + 1}")
         else:
             record = self.queue.tasks[command["task_id"]]
             detail = (
@@ -263,6 +278,23 @@ class RaftCoordinator:
             ):
                 return {"accepted": True, "status": "completed"}
             return {"accepted": False, "reason": "stale_assignment"}
+
+    async def retry_failed_task(self, task_id, job_id, attempt):
+        async with self.request_lock:
+            await self._sync_queue()
+            if job_id != self.job_id:
+                raise TaskRetryConflictError("The job changed; refresh before retrying a failed task")
+            changed = self.queue.check_failed_retry(task_id, attempt)
+            if changed:
+                await self._submit_command({
+                    "type": "RETRY_FAILED_TASK", "task_id": task_id,
+                    "job_id": job_id, "attempt": attempt,
+                })
+            record = self.queue.tasks[task_id]
+            if record.get("last_retried_attempt") != attempt:
+                raise TaskRetryConflictError("The failed task changed before retrying; refresh its state")
+            return {"task_id": task_id, "status": "requeued" if changed else "already_requeued",
+                    "attempt_limit": record["attempt_limit"]}
 
     async def expire_tasks(self):
         if self.raft_node.current_role != "Leader":

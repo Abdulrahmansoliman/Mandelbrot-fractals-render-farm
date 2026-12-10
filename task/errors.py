@@ -4,3 +4,7 @@ class TaskNotFoundError(ValueError):
 
 class InvalidResultError(ValueError):
     pass
+
+
+class TaskRetryConflictError(ValueError):
+    pass
