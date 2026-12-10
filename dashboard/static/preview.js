@@ -27,9 +27,13 @@ export class TilePreview {
     byId('expand-image').addEventListener('click', () => {
       byId('expanded-home').append(byId('preview-frame'));
       byId('image-dialog').showModal();
+      this.resize();
     });
     byId('close-image').addEventListener('click', () => byId('image-dialog').close());
-    byId('image-dialog').addEventListener('close', () => byId('preview-home').append(byId('preview-frame')));
+    byId('image-dialog').addEventListener('close', () => {
+      byId('preview-home').append(byId('preview-frame'));
+      this.resize();
+    });
   }
 
   reset() {
@@ -56,9 +60,12 @@ export class TilePreview {
     const wrap = byId('canvas-wrap');
     if (this.snapshot) {
       const ratio = this.snapshot.job.width / this.snapshot.job.height;
-      wrap.style.width = this.actualSize ? `${this.snapshot.job.width}px` : `min(100%, ${68 * ratio}vh)`;
+      const fitWidth = byId('image-dialog').open ? `min(100%, ${68 * ratio}vh)`
+        : '100%';
+      wrap.style.width = this.actualSize ? `${this.snapshot.job.width}px` : fitWidth;
     }
     wrap.style.margin = 'auto';
+    byId('preview-frame').classList.toggle('actual-size', this.actualSize);
     byId('image-size').textContent = this.actualSize ? 'Fit to window' : 'Actual size';
     byId('expanded-size').textContent = byId('image-size').textContent;
   }

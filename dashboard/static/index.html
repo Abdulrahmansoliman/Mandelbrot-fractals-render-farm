@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Mandelbrot · Distributed Systems Lab</title>
-    <link rel="stylesheet" href="/dashboard/static/styles.css">
-    <script type="module" src="/dashboard/static/app.js">
+    <link rel="stylesheet" href="/dashboard/static/styles.css?v=inspector-dialog-19">
+    <script type="module" src="/dashboard/static/app.js?v=inspector-dialog-19">
     </script>
   </head>
   <body>
@@ -24,6 +24,8 @@
         <span id="connection" role="status">Connecting…</span>
         <button id="pause" aria-pressed="false">Pause live view</button>
         <button id="open-history">Simulation history</button>
+        <button id="open-summary">View summary</button>
+        <button id="open-statistics">Statistics &amp; comparison</button>
         <a href="/docs" target="_blank" rel="noopener">API docs</a>
       </div>
     </header>
@@ -60,8 +62,14 @@
             <div class="simulation-fields">
               <label>Workers<input name="worker_count" type="number" min="1" max="16" value="3" required></label>
               <label>Task timeout (seconds)<input name="task_timeout" type="number" min="5" max="3600" value="30" required></label>
+              <label>Simulation pace<select name="speed_factor" aria-describedby="pace-help">
+                  <option value="1">Normal</option>
+                  <option value="3">Slow demo</option>
+                  <option value="6">Extra slow demo</option>
+                </select></label>
               <p>Raft uses 3 coordinators. Workers are separate processes; choose any number from 1 to 16, including 7.</p>
             </div>
+            <p class="footnote" id="pace-help">Slow modes delay real messages and pace workers so you can follow the exchange. Timeouts increase to match. Applies to a new simulation; saved restarts keep their pace.</p>
             <div class="job-fields">
               <label>Width<input name="width" type="number" min="2" max="2400" value="800" required>
               </label>
@@ -85,6 +93,11 @@
                 </label>
               </div>
             </details>
+            <div class="chaos-launcher">
+              <button type="button" id="plan-chaos" disabled>Plan chaos</button>
+              <span id="chaos-plan-summary" role="status">No automatic failures planned</span>
+              <span class="footnote">Schedule failures before starting the next simulation.</span>
+            </div>
             <div class="form-footer">
               <p id="job-message" role="status">Start new uses fresh storage. Restart saved resumes existing work.</p>
               <button type="submit" id="submit-job" class="primary" disabled>Start new simulation</button>
@@ -97,19 +110,102 @@
           </div>
         </section>
 
-        <section class="panel cluster-panel" aria-labelledby="cluster-title">
+        <section id="chaos-progress" class="panel chaos-progress" aria-labelledby="chaos-progress-title" hidden>
+          <div class="panel-heading">
+            <div><h2 id="chaos-progress-title">Scheduled chaos</h2><p id="chaos-progress-summary" role="status"></p></div>
+            <button type="button" id="cancel-chaos">Cancel pending actions</button>
+          </div>
+          <ol id="chaos-results" class="chaos-list"></ol>
+          <p class="footnote">Actions run on the server even if this tab is closed or the image finishes. Stop simulation cancels pending actions. Failed actions do not prevent later recovery actions.</p>
+        </section>
+
+        <section class="panel failure-panel" aria-labelledby="failure-title">
           <div class="panel-heading">
             <div>
-              <h2 id="cluster-title">Live cluster</h2>
+              <h2 id="failure-title">Failure controls</h2>
               <p id="cluster-summary">Waiting for coordinator snapshots…</p>
             </div>
             <button id="kill-leader" class="danger" disabled>Kill leader</button>
           </div>
           <p id="cluster-health" class="gap" hidden></p>
+          <section class="network-controls" aria-labelledby="network-title">
+            <h3 id="network-title">Network failures</h3>
+            <p>Block, delay or drop communication while processes stay alive. Dashboard monitoring remains connected.</p>
+            <div class="network-grid">
+              <div class="network-option">
+                <h4>Isolate one node</h4>
+                <div class="network-actions">
+                  <label>Coordinator<select id="network-node" disabled></select></label>
+                  <button id="isolate-node" disabled>Isolate node</button>
+                  <button id="isolate-leader" disabled>Isolate leader</button>
+                </div>
+                <p>Disconnect one coordinator from every peer.</p>
+              </div>
+              <div class="network-option">
+                <h4>Block a specific link</h4>
+                <div class="network-actions">
+                  <label>First coordinator<select id="network-source" aria-describedby="network-link-help" disabled></select></label>
+                  <label>Second coordinator<select id="network-target" aria-describedby="network-link-help" disabled></select></label>
+                  <button id="block-link" disabled>Block selected link</button>
+                </div>
+                <p id="network-link-help">Blocks both directions between the selected pair. Other links keep their current rules.</p>
+              </div>
+              <div class="network-option">
+                <h4>Partition and restore</h4>
+                <div class="network-actions">
+                  <button id="partition-all" class="danger" disabled>Total partition</button>
+                  <button id="restore-network" disabled>Restore network</button>
+                </div>
+                <p>Total partition blocks every coordinator pair. Restore network clears all coordinator and worker fault rules.</p>
+              </div>
+            </div>
+            <form id="network-fault-form" class="network-option fault-settings" aria-labelledby="fault-settings-title">
+              <h4 id="fault-settings-title">Delay, loss and worker connections</h4>
+              <div class="network-actions">
+                <label>Node or worker<select id="fault-source" disabled></select></label>
+                <label>Connects to<select id="fault-target" disabled></select></label>
+                <label>Delay each way (ms)<input id="fault-delay" type="number" min="0" max="10000" step="1" value="0" required disabled></label>
+                <label>Request loss (%)<input id="fault-request-loss" type="number" min="0" max="100" step="0.1" value="0" required disabled></label>
+                <label>Response loss (%)<input id="fault-response-loss" type="number" min="0" max="100" step="0.1" value="0" required disabled></label>
+                <label class="fault-block"><input id="fault-blocked" type="checkbox" disabled>Block connection</label>
+                <button id="apply-faults" type="submit" disabled>Apply rules</button>
+              </div>
+              <p>Rules apply both ways. Choose a worker and “All coordinators” to disconnect that worker. Applying zero values with Block unchecked clears the selected connections.</p>
+              <p>Loss is sampled separately for each message. Response loss includes Raft vote/log acknowledgements and HTTP replies. A missing reply does not mean the operation failed.</p>
+              <p id="fault-error" class="fault-label" role="alert" hidden></p>
+            </form>
+            <p id="network-status" role="status">Waiting for network rules...</p>
+            <p class="footnote" id="network-rules-help">Remove rule restores only that connection, in both directions. Restore network clears every connection rule.</p>
+            <ul id="network-rules" class="network-rules" aria-label="Active connection rules" aria-describedby="network-rules-help"></ul>
+          </section>
+        </section>
+
+        <section class="panel cluster-panel" aria-labelledby="cluster-title">
+          <div class="panel-heading">
+            <div>
+              <h2 id="cluster-title">Live cluster</h2>
+              <p>Watch the nodes, messages and leader changes.</p>
+            </div>
+            <label class="traffic-filter">Show arrows
+              <select id="traffic-mode">
+                <option value="all">All messages</option>
+                <option value="raft">Raft messages</option>
+                <option value="workers">Worker messages</option>
+              </select>
+            </label>
+          </div>
+          <div class="recovery-panel" id="recovery-panel" hidden>
+            <p id="recovery-status" role="status" aria-atomic="true"></p>
+            <dl class="recovery-times" id="recovery-times" hidden>
+              <div><dt>Majority contact</dt><dd id="recovery-majority">Not observed yet</dd></div>
+              <div><dt>New commit</dt><dd id="recovery-commit">Not observed yet</dd></div>
+              <div><dt>Next tile completed</dt><dd id="recovery-tile">Not observed yet</dd></div>
+              <div><dt>Replicas caught up</dt><dd id="recovery-catch-up">Not observed yet</dd></div>
+            </dl>
+            <p class="footnote" id="recovery-note" hidden>Observed seconds since Restore network. Majority contact is not election duration. Polling, paused views and demo pacing affect these times. Catch-up compares committed positions, not every log byte.</p>
+          </div>
           <div class="cluster-stage" id="cluster-stage">
             <div class="node-row" id="nodes">
-            </div>
-            <div class="traffic-caption">Recorded message activity <span>Sent → received ≠ committed</span>
             </div>
             <div class="worker-row" id="workers">
             </div>
@@ -126,12 +222,54 @@
             <span>
               <i class="dot amber">
               </i>Reply uncertain</span>
+            <span><i class="dot red"></i>Blocked by partition</span>
           </div>
-          <div class="inspector" id="inspector">
-            <h3>Inspect a node or worker</h3>
+          <div class="recent-traffic">
+            <h3>Recent messages</h3>
+            <ul id="traffic-list" aria-label="Recent network messages">
+              <li class="empty">No recent messages in this view.</li>
+            </ul>
+            <p class="footnote" id="traffic-overflow" hidden>Showing three recent worker links. Select a worker to focus its messages; the list includes the other links.</p>
+          </div>
+          <details class="election-trail">
+            <summary>First election: <span id="election-summary">Waiting for the first election</span></summary>
+            <ol id="election-list" aria-label="First election events"></ol>
+            <p class="footnote">Saved here for this run. Events from different nodes can arrive out of order; timestamps help follow the exchange.</p>
+          </details>
+          <dialog class="inspector" id="inspector" aria-labelledby="inspector-title" hidden>
+            <div class="inspector-heading">
+              <h3 id="inspector-title" tabindex="-1">Inspect a node or worker</h3>
+              <button id="inspector-close" type="button">Close details</button>
+            </div>
             <p>Select its name to see local state and filter the timeline.</p>
-          </div>
-          <p class="footnote">Roles are each node’s report. A reachable node does not prove a working majority. Process controls work independently of the leader.</p>
+            <section id="local-tasks" hidden aria-labelledby="local-tasks-caption">
+              <div class="local-tasks-heading">
+                <h4 id="local-tasks-caption">Local task state</h4>
+                <label>Status <select id="local-task-status">
+                  <option value="">All statuses</option>
+                  <option value="PENDING">Pending</option>
+                  <option value="RUNNING">Running</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="FAILED">Failed (DLQ)</option>
+                </select></label>
+              </div>
+              <p id="local-tasks-note"></p>
+              <p id="local-task-retry-help" class="dlq-help" hidden></p>
+              <p id="local-task-feedback" role="status" aria-live="polite"></p>
+              <div class="local-tasks-scroll" tabindex="0" role="region" aria-labelledby="local-tasks-caption">
+                <table class="local-tasks-table" aria-labelledby="local-tasks-caption" aria-describedby="local-tasks-note">
+                  <thead><tr><th scope="col">Task</th><th scope="col">Status</th><th scope="col">Worker</th><th scope="col">Attempts / limit</th><th scope="col">Action</th></tr></thead>
+                  <tbody id="local-tasks-body"></tbody>
+                </table>
+              </div>
+              <div id="local-tasks-pagination" class="local-tasks-pagination" hidden>
+                <button id="local-tasks-previous">Previous tasks</button>
+                <span id="local-tasks-page" role="status"></span>
+                <button id="local-tasks-next">Next tasks</button>
+              </div>
+            </section>
+          </dialog>
+          <p class="footnote">Click a node or worker name to open its details. Roles are local reports; leadership alone does not prove a majority.</p>
         </section>
         <section class="panel image-panel" aria-labelledby="image-title">
           <div class="panel-heading">
@@ -178,6 +316,7 @@
             </p>
             <button id="download" class="primary" disabled>Download PNG</button>
             <button id="finished-history" hidden>View full history</button>
+            <button id="finished-summary" hidden>View summary</button>
           </div>
           <p class="footnote" id="preview-source">Completed pixels appear after acceptance. Raft previews use locally committed results.</p>
         </section>
@@ -266,6 +405,93 @@
       </div>
       <div id="expanded-home">
       </div>
+    </dialog>
+    <dialog id="chaos-dialog" aria-labelledby="chaos-title" aria-describedby="chaos-help">
+      <div class="panel-heading">
+        <div><h2 id="chaos-title">Plan chaos for the next simulation</h2><p id="chaos-help">Choose what fails, and when. Saving this plan does not run it.</p></div>
+        <button type="button" id="chaos-close">Close</button>
+      </div>
+      <p class="chaos-explanation">The clock starts after the new job is committed and ready for workers. Times are real seconds, including in slow demo mode. Actions at the same time run in list order.</p>
+      <div class="chaos-tools">
+        <button type="button" id="chaos-example">Load recovery example</button>
+        <button type="button" id="chaos-clear">Clear plan</button>
+        <span class="footnote">For watching recovery during rendering, choose Slow demo or a larger job.</span>
+      </div>
+      <ol id="chaos-draft" class="chaos-list" aria-label="Planned actions"></ol>
+      <form id="chaos-step-form" class="chaos-editor">
+        <h3>Add or edit an action</h3>
+        <div class="chaos-fields">
+          <label>After (seconds)<input id="chaos-after" type="number" min="0" max="3600" step="0.1" value="5" required></label>
+          <label>Action<select id="chaos-action"></select></label>
+          <label id="chaos-source-wrap">Node or worker<select id="chaos-source"></select></label>
+          <label id="chaos-target-wrap">Other end<select id="chaos-target"></select></label>
+        </div>
+        <div id="chaos-link-settings" hidden>
+          <div class="chaos-fields">
+            <label>Delay (ms)<input id="chaos-delay" type="number" min="0" max="10000" step="1" value="0" required></label>
+            <label>Request loss (%)<input id="chaos-request-loss" type="number" min="0" max="100" step="0.1" value="0" required></label>
+            <label>Response loss (%)<input id="chaos-response-loss" type="number" min="0" max="100" step="0.1" value="0" required></label>
+          </div>
+          <label class="chaos-checkbox"><input id="chaos-blocked" type="checkbox">Block this connection completely</label>
+          <p class="footnote">Applies in both directions. Zero delay and loss with the block unchecked clears the selected connection's rules.</p>
+        </div>
+        <p id="chaos-error" class="error" role="alert"></p>
+        <div class="chaos-tools"><button type="submit" id="chaos-add">Add action</button><button type="button" id="chaos-reset-editor" hidden>Cancel edit</button></div>
+      </form>
+      <p class="footnote">Add each action to the list, then save. “Current leader” is resolved when the action runs. Actions run one at a time; a slow restart can delay the next action. Stopping or restarting the simulation cancels pending actions. Restart saved does not replay the plan.</p>
+      <div class="chaos-footer"><span>Next: click Start new simulation.</span><button type="button" id="chaos-save" class="primary">Save plan</button></div>
+    </dialog>
+    <dialog id="summary-dialog" aria-labelledby="summary-title">
+      <div class="panel-heading"><div><h2 id="summary-title">Simulation summary</h2><p>The main changes, failures and recovery. Routine heartbeats stay in full history.</p></div><button id="close-summary">Close summary</button></div>
+      <div class="stats-toolbar"><label>Simulation<select id="summary-simulation"></select></label><button id="refresh-summary">Refresh summary</button><button id="summary-history">View full history</button></div>
+      <p id="summary-status" role="status"></p>
+      <dl id="summary-metrics" class="stats-cards"></dl>
+      <p id="summary-note" class="footnote"></p>
+      <ol id="summary-events" class="event-list" aria-label="Main events"></ol>
+    </dialog>
+    <dialog id="statistics-dialog" aria-labelledby="statistics-title">
+      <div class="panel-heading"><div><h2 id="statistics-title">Statistics &amp; comparison</h2><p>Inspect your simulation, or run a matched comparison of both modes.</p></div><button id="close-statistics">Close</button></div>
+      <section class="simulation-statistics" aria-labelledby="statistics-simulation-title">
+        <div class="panel-heading"><h3 id="statistics-simulation-title">Your simulation</h3><div class="stats-toolbar"><button id="statistics-refresh-simulation">Refresh statistics</button><button id="statistics-view-summary" disabled>View summary</button></div></div>
+        <p id="statistics-simulation-status" role="status">Reading recorded statistics…</p>
+        <dl id="statistics-simulation-metrics" class="stats-cards"></dl>
+        <p id="statistics-simulation-note" class="footnote"></p>
+      </section>
+      <h3>Compare fresh runs: single coordinator and Raft</h3>
+      <div id="comparison-empty" class="statistics-empty" hidden><strong>No comparisons yet.</strong> Running a normal simulation does not create a comparison. Choose a scenario below and click <strong>Run comparison</strong>. It runs both modes with the same workload and adds their measured results to the table.</div>
+      <p id="comparison-workload"></p>
+      <form id="comparison-form">
+        <div class="stats-settings">
+          <label>Scenario<select name="scenario" id="comparison-scenario"><option value="normal">No failures</option><option value="worker_crash">Kill and restart a busy worker</option><option value="coordinator_crash">Kill and restart coordinator / leader</option><option value="network_delay">Delay worker requests and replies</option><option value="request_loss">Drop worker requests</option><option value="response_loss">Drop replies to workers</option><option value="worker_disconnect">Disconnect a busy worker</option><option value="leader_partition">Isolate leader, then heal (Raft only)</option><option value="total_partition">Total partition, then heal (Raft only)</option></select></label>
+          <label>Repetitions<input name="repetitions" type="number" min="1" max="3" value="1" required></label>
+          <label>Fail at completed fraction<input name="failure_progress" type="number" min="0.1" max="0.8" step="0.05" value="0.25" required></label>
+          <label>Restore / restart after (s)<input name="restart_after" type="number" min="0.5" max="30" step="0.5" value="3" required></label>
+          <label id="comparison-delay-field" hidden>Delay per direction (ms)<input id="comparison-delay" name="delay_ms" type="number" min="1" max="10000" step="1" value="300" required disabled></label>
+          <label id="comparison-loss-field" hidden>Messages dropped (%)<input id="comparison-loss" name="loss_percent" type="number" min="0.1" max="100" step="0.1" value="30" required disabled></label>
+          <label>Task timeout (s)<input name="task_timeout" type="number" min="5" max="120" value="10" required></label>
+          <label>Time limit per run (s)<input name="timeout_seconds" type="number" min="10" max="600" value="120" required></label>
+        </div>
+        <p class="footnote">0.25 means after at least 25% of tiles finish. A short job may finish before a failure can be injected; that run is marked “scenario not reached”. Custom chaos plans are not used in this controlled comparison.</p>
+        <p id="comparison-scenario-note" class="footnote"></p>
+        <div class="stats-toolbar"><button type="submit" id="comparison-start" class="primary">Run comparison</button><button type="button" id="comparison-stop-live" hidden>Stop live simulation</button><button type="button" id="comparison-cancel" disabled>Cancel comparison</button></div>
+        <p id="comparison-error" class="error" role="alert"></p>
+      </form>
+      <p id="comparison-status" role="status"></p>
+      <div class="stats-toolbar"><label>Saved comparison<select id="comparison-select"></select></label><button id="comparison-refresh">Refresh results</button><a id="comparison-export" hidden>Download JSON</a></div>
+      <p id="comparison-config" class="footnote"></p>
+      <div class="stats-table-wrap" tabindex="0" role="region" aria-label="Comparison results, scroll horizontally for more metrics">
+        <table class="stats-table"><thead><tr><th>Mode</th><th>Outcome</th><th>Completion (s)</th><th>Tiles / s</th><th>Election rounds (s)</th><th>Work after fault (s)</th><th>Work after restore (s)</th><th>Task retries</th><th>Repeated computations</th><th>Missing results</th><th>Lost committed entries</th><th>Lost accepted results</th><th>Details</th></tr></thead><tbody id="comparison-table"></tbody></table>
+      </div>
+      <p id="comparison-warnings" class="gap"></p>
+      <h3>Throughput over time</h3>
+      <div id="comparison-charts"></div>
+      <details class="metric-definitions"><summary>What these numbers mean</summary>
+        <p>Completion starts when workers are released and ends when all accepted results are observed. It includes worker startup, assignment, rendering and completion handling; coordinator startup and the initial election are excluded. Both modes use the same workload, worker count and timeout, with fresh storage. Trial order alternates across repetitions.</p>
+        <p>Election rounds measure a winning candidate's election-start event to its leader event; they exclude failure detection and unsuccessful earlier rounds. Work after fault measures failure injection to the next observed accepted tile, including any detection and election wait. Work after restore measures restoration/restart to the next new accepted tile. Other workers may continue throughout a failure. A job that finishes before restoration has no later work to measure.</p>
+        <p>Task retries count extra assignments. Repeated computations count extra render starts for the same tile, including computations interrupted by a crash. Retried HTTP completion messages are separate and do not imply recomputation. Event counts may undercount if a killed process lost buffered events.</p>
+        <p>Missing results come from the final reachable result manifest. Lost committed entries compare a saved pre-failure committed prefix with recovery/final checkpoints. Lost accepted results compare accepted result hashes at those checkpoints. These are bounded observations, not a proof of every Raft safety property. A timed-out or unreachable run does not receive a made-up zero. Single coordinator has no replicated committed log; its queue lives in memory.</p>
+        <p>Measurements include monitoring overhead on this computer. Memory and network usage are not collected yet.</p>
+      </details>
     </dialog>
   </body>
 </html>

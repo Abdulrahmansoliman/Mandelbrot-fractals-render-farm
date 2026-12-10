@@ -1,12 +1,17 @@
 import {byId, getJSON, post, request} from './api.js';
-import {ClusterView} from './cluster.js';
+import {ClusterView} from './cluster.js?v=inspector-dialog-19';
 import {Timeline} from './timeline.js';
-import {TilePreview} from './preview.js';
-import {SimulationControls} from './simulation.js';
+import {TilePreview} from './preview.js?v=message-lanes-5';
+import {SimulationControls} from './simulation.js?v=statistics-12';
+import {ElectionTrail} from './election.js?v=demo-pace-8';
 import {HistoryView} from './history.js';
+import {NetworkControls} from './network.js?v=remove-rule-16';
+import {RecoveryView} from './recovery.js?v=network-recovery-9';
+import {SummaryView, ComparisonView} from './statistics.js?v=network-stats-14';
 
 const timeline = new Timeline();
-const cluster = new ClusterView(id => timeline.selectActor(id));
+const election = new ElectionTrail();
+const cluster = new ClusterView(id => timeline.selectActor(id), retryFailedTask);
 const preview = new TilePreview(id => timeline.selectTask(id));
 let state = null;
 let cursor = 0;
@@ -15,6 +20,10 @@ let paused = false;
 let lastUpdated = null;
 const simulation = new SimulationControls(notice, resumeLive);
 const history = new HistoryView(() => simulation.info?.simulation_id);
+const summary = new SummaryView(simulation, history);
+const comparison = new ComparisonView(simulation, summary, notice);
+const network = new NetworkControls(simulation, notice, resumeLive);
+const recovery = new RecoveryView();
 
 function notice(message, error = false) {
   byId('notice').hidden = false;
@@ -63,7 +72,7 @@ function setPaused(value) {
   byId('pause').setAttribute('aria-pressed', String(paused));
   byId('paused-banner').hidden = !paused;
   byId('connection').textContent = paused ? 'Live view paused' : 'Refreshing...';
-  if (paused) cluster.messages.clear();
+  cluster.setTrafficPaused(paused);
 }
 
 function resumeLive() { setPaused(false); }
@@ -81,19 +90,43 @@ byId('download').addEventListener('click', () => action(byId('download'), async 
   notice('The completed PNG is ready to download.');
 }));
 
-async function refreshState() {
-  const next = await getJSON('/dashboard/state');
-  if (paused || document.hidden) return;
-  if (runId && runId !== next.run_id) {
+function adoptRun(nextRunId) {
+  if (!nextRunId || nextRunId === runId) return;
+  if (runId) {
     cursor = 0;
     timeline.reset();
-    cluster.messages.clear();
+    election.reset();
+    cluster.resetTraffic();
     cluster.selected = null;
     preview.reset();
   }
-  runId = next.run_id;
+  runId = nextRunId;
+}
+
+async function retryFailedTask(operation) {
+  if (simulation.isChanging || simulation.info?.phase !== 'running'
+      || simulation.info.run_id !== operation.run_id) {
+    throw new Error('The simulation changed or is not running.');
+  }
+  const result = await post(`/dashboard/tasks/${operation.task_id}/retry`, {
+    run_id: operation.run_id, job_id: operation.job_id, attempt: operation.attempt,
+  });
+  if (simulation.info?.run_id !== operation.run_id) return '';
+  resumeLive();
+  return `Task ${operation.task_id}: ${result.status === 'already_requeued' ? 'this retry was already accepted' : 'retry accepted'}. `
+    + `Attempt limit is now ${result.attempt_limit}; earlier attempt numbers stay unchanged. `
+    + 'Watch the live queue update. Restart a stopped worker if none remain running.';
+}
+
+async function refreshState() {
+  const requestedRun = runId;
+  const next = await getJSON('/dashboard/state');
+  if (paused || document.hidden || requestedRun !== runId || next.run_id !== runId) return;
   next.simulation_phase = simulation.info?.phase;
+  next.controls_disabled = simulation.isChanging;
   state = next;
+  network.update(next);
+  recovery.update(next);
   lastUpdated = new Date();
   byId('connection').textContent = `Updated ${lastUpdated.toLocaleTimeString()}`;
   byId('mode').textContent = next.mode === 'raft' ? 'Raft' : 'Single coordinator';
@@ -104,16 +137,18 @@ async function refreshState() {
   const counts = next.preview?.counts;
   byId('finished-history').hidden = !counts || counts.PENDING + counts.RUNNING > 0
     || counts.COMPLETED + counts.FAILED === 0;
+  byId('finished-summary').hidden = byId('finished-history').hidden;
 
 }
 
 async function refreshEvents() {
+  const requestedRun = runId;
   for (let pageNumber = 0; pageNumber < 4; pageNumber++) {
     const page = await getJSON(`/events?after=${cursor}&limit=500`);
-    if (paused || document.hidden) return;
-    if (runId && page.run_id !== runId) { cursor = 0; return; }
+    if (paused || document.hidden || requestedRun !== runId || page.run_id !== runId) return;
     cursor = page.next_cursor;
     timeline.add(page.events);
+    election.add(page.events);
     cluster.recordEvents(page.events);
     byId('event-gap').hidden = !page.gap && !timeline.events.some(event => event.event_type === 'recording.gap');
     if (!page.has_more) break;
@@ -121,37 +156,52 @@ async function refreshEvents() {
 }
 
 async function poll() {
-  try { await simulation.refresh(); }
+  try {
+    await simulation.refresh();
+    adoptRun(simulation.info.run_id);
+    cluster.setPace(simulation.info.settings.speed_factor || 1);
+  }
   catch (error) {
+    simulation.info = null;
     byId('simulation-status').textContent = 'Dashboard server unavailable. Run python main.py to reconnect.';
     byId('submit-job').disabled = true;
     byId('restart-simulation').disabled = true;
     byId('stop-simulation').disabled = true;
+    byId('plan-chaos').disabled = true;
+    byId('cancel-chaos').disabled = true;
   }
+  network.render();
   if (simulation.isChanging) {
-    byId('connection').textContent = 'Simulation is changing...';
-    cluster.messages.clear();
-    byId('cluster-stage').classList.add('is-stale');
+    byId('connection').textContent = 'Watching startup...';
     byId('kill-leader').disabled = true;
     for (const button of byId('cluster-stage').querySelectorAll('button[data-action]')) button.disabled = true;
   }
-  if (!simulation.isChanging && !paused && !document.hidden) {
-    const results = await Promise.allSettled([refreshState(), refreshEvents()]);
-    if (results[0].status === 'rejected') {
+  if (runId && !paused && !document.hidden) {
+    try {
+      await refreshState();
+      if (!paused && !document.hidden) preview.loadTiles();
+    } catch (error) {
       byId('connection').textContent = `Live data unavailable${lastUpdated ? ` · last update ${lastUpdated.toLocaleTimeString()}` : ''}`;
       byId('cluster-stage').classList.add('is-stale');
       byId('kill-leader').disabled = true;
       byId('download').disabled = true;
     }
-    if (results[1].status === 'rejected') {
+  }
+  setTimeout(poll, simulation.isChanging || (simulation.info?.settings.speed_factor || 1) > 1 ? 300 : 1000);
+}
+
+async function pollEvents() {
+  if (runId && !paused && !document.hidden) {
+    try {
+      await refreshEvents();
+      byId('event-gap').textContent = 'Some event history is unavailable. This timeline is a diagnostic trace; task counts come from node snapshots.';
+    } catch (error) {
       byId('event-gap').hidden = false;
       byId('event-gap').textContent = 'The event feed is unavailable. Showing the last received events; retrying automatically.';
-    } else {
-      byId('event-gap').textContent = 'Some event history is unavailable. This timeline is a diagnostic trace; task counts come from node snapshots.';
     }
-    if (results[0].status === 'fulfilled' && !paused && !document.hidden) preview.loadTiles();
   }
-  setTimeout(poll, 1000);
+  setTimeout(pollEvents, 250);
 }
 
 poll();
+pollEvents();

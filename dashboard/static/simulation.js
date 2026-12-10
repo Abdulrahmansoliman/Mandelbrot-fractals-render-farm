@@ -1,4 +1,5 @@
 import {byId, getJSON, post} from './api.js';
+import {ChaosPlanner} from './chaos.js?v=chaos-plan-11';
 
 const changing = ['starting', 'restarting', 'stopping', 'electing', 'creating_job'];
 
@@ -9,15 +10,16 @@ export class SimulationControls {
     this.info = null;
     this.busy = false;
     this.initialized = false;
+    this.chaos = new ChaosPlanner(this, notice);
     byId('job-form').addEventListener('submit', event => {
       event.preventDefault();
       const values = Object.fromEntries([...new FormData(event.target)].map(([key, value]) => [key, Number(value)]));
-      const {worker_count, task_timeout, ...job} = values;
+      const {worker_count, task_timeout, speed_factor, ...job} = values;
       if (job.real_min >= job.real_max || job.imag_min >= job.imag_max) {
         this.notice('Each minimum bound must be smaller than its maximum.', true);
         return;
       }
-      this.perform('new', {worker_count, task_timeout, job});
+      this.perform('new', {worker_count, task_timeout, speed_factor, job, chaos_plan: this.chaos.getPlan()});
     });
     byId('stop-simulation').addEventListener('click', () => this.perform('stop'));
     byId('restart-simulation').addEventListener('click', () => this.perform('restart'));
@@ -33,7 +35,7 @@ export class SimulationControls {
   }
 
   get isChanging() {
-    return this.busy || changing.includes(this.info?.phase)
+    return this.busy || this.info?.benchmark_running || changing.includes(this.info?.phase)
       || Object.values(this.info?.startup || {}).some(node => node.state === 'starting');
   }
 
@@ -47,7 +49,8 @@ export class SimulationControls {
     const {phase, settings, coordinator_count} = this.info;
     const form = byId('job-form');
     if (!this.initialized) {
-      for (const [key, value] of Object.entries({...settings.job, worker_count: settings.worker_count, task_timeout: settings.task_timeout})) {
+      for (const [key, value] of Object.entries({...settings.job, worker_count: settings.worker_count,
+        task_timeout: settings.task_timeout, speed_factor: settings.speed_factor || 1})) {
         if (form.elements[key]) form.elements[key].value = value;
       }
       const size = `${form.elements.width.value},${form.elements.height.value}`;
@@ -57,7 +60,8 @@ export class SimulationControls {
     const labels = {stopped: 'Simulation stopped', running: 'Simulation running', starting: 'Starting processes…',
       restarting: 'Restarting from saved work…', stopping: 'Stopping processes…', electing: 'Waiting for a Raft leader…',
       creating_job: 'Committing the new job…', failed: 'Simulation could not start'};
-    byId('simulation-status').textContent = `${labels[phase] || phase} · ${coordinator_count} coordinators · ${settings.worker_count} workers configured`;
+    const pace = {1: 'Normal pace', 3: 'Slow demo', 6: 'Extra slow demo'}[settings.speed_factor || 1];
+    byId('simulation-status').textContent = `${labels[phase] || phase} · ${coordinator_count} coordinators · ${settings.worker_count} workers configured · ${pace}`;
     const starting = Object.entries(this.info.startup || {}).filter(([, node]) => node.state === 'starting');
     if (starting.length) {
       byId('simulation-status').textContent += ' · Waiting for HTTP readiness: '
@@ -72,16 +76,23 @@ export class SimulationControls {
     byId('job-message').textContent = this.info.error || (this.isChanging
       ? 'Starting real processes can take several seconds. The status above updates as they start.'
       : 'Start new uses these settings and fresh storage. Restart saved keeps the existing job and settings.');
+    this.chaos.update(this.info);
+    if (this.info.benchmark_running) byId('job-message').textContent = 'A comparison is running. Use Statistics & comparison to view progress or cancel it.';
   }
 
   async perform(operation, settings = {}) {
     if (!this.info || this.isChanging) return;
     this.busy = true;
     this.render();
+    this.onChanged();
+    if (operation !== 'stop') {
+      byId('cluster-title').scrollIntoView({block: 'start',
+        behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
+    }
     this.notice(operation === 'new' ? 'Starting a new simulation. Previous work stays saved.' : `${operation === 'stop' ? 'Stopping' : 'Restarting'} the simulation…`);
     try {
       this.info = await post(`/simulation/${operation}`, {run_id: this.info.run_id, ...settings},
-        {signal: AbortSignal.timeout(120000)});
+        {signal: AbortSignal.timeout(120000 * (settings.speed_factor || this.info.settings.speed_factor || 1))});
       this.onChanged();
       this.notice(operation === 'new' ? 'New simulation started. Workers are rendering the new job.'
         : operation === 'stop' ? 'Simulation stopped. The dashboard stays open and the work is saved.'
