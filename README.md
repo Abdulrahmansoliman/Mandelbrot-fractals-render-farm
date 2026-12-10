@@ -19,6 +19,15 @@ assignments, results and retries survive a coordinator restart. Once every tile
 is completed, I can view or download the final PNG from the Raft leader.
 I now have a live dashboard with process controls, message activity, an event
 timeline and an image preview that fills in tile by tile.
+I can isolate a coordinator or the current leader, keep the processes alive,
+and restore communication to watch Raft recover. I can also delay messages, drop requests or replies, and disconnect a worker from one or all coordinators. See [network failures](docs/NETWORK_FAILURES.md).
+Before starting, I can open **Plan chaos**, schedule failures and recovery actions,
+then run them automatically with the new simulation. See [the chaos planner](docs/CHAOS_PLAN.md).
+I can also open **Statistics & comparison** to run single coordinator and Raft
+with the same workload, compare normal runs, crashes, delays, message loss and
+worker disconnections. Raft also has partition/healing benchmarks. Saved throughput
+charts mark failures, elections and recovery. **View summary**, beside history, shows the main failures, leader changes,
+recovery and job outcome. See [statistics and summaries](docs/STATISTICS.md).
 
 I now record structured events from the coordinators, workers and process
 controls. I can follow messages, acknowledgements, committed commands, task
@@ -95,7 +104,8 @@ The recorder uses a bounded background queue and rotates its files. Forced kills
 can lose the buffered tail; overflow produces a `recording.gap` event, and the
 API's `gap` flag reports unavailable history. These diagnostic files are separate
 from the SQLite state used for Raft recovery. They currently collect processes
-running on this computer. The dashboard is available; network fault injection is still pending.
+running on this computer. The dashboard has coordinator partitions, configurable delay,
+random request/response loss and worker-link controls. Restore network clears all of them.
 
 I explain the class, fields, event flow and limits in [the event guide](docs/EVENTS.md).
 I can also open **Simulation history** in the dashboard, choose a saved simulation,

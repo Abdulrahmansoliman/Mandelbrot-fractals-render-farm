@@ -27,7 +27,9 @@ leader and retry uncertain requests without recalculating the result. A test
 covers a lost completion reply, worker and leader crashes, and restart recovery.
 One launcher now starts either mode with workers and independent kill/restart
 controls. Full image output and structured event recording now work. The live
-dashboard now works. Wider network chaos experiments remain.
+dashboard, coordinator partitions, message delay/loss and worker-link failures now work.
+The chaos planner schedules failures. The comparison screen measures single
+coordinator and Raft runs, including worker/coordinator crashes, and saves summaries.
 
 ## 1. Connect Raft to the task queue
 
@@ -99,7 +101,8 @@ misplaced tiles, including after a worker or leader failure.
 ## 5. Record events for visualization and statistics
 
 - [x] Record message sends, receives, HTTP outcomes and timeouts.
-- [ ] Record injected drops and delays when fault injection is implemented.
+- [x] Record configured coordinator partitions, blocked messages and network restoration.
+- [x] Record injected drops and delays, including the affected link and request/reply phase.
 - [x] Record elections, leader changes, node stops and node restarts.
 - [x] Record task assignments, retries, accepted completions and job completion.
 - [x] Include timestamps, sender, receiver, message type, term and task ID where relevant.
@@ -130,12 +133,16 @@ took over, and when useful work resumed without reading terminal output.
 
 ## 7. Build repeatable chaos experiments
 
+- [x] Add a pre-start chaos planner with timed process/network actions, cancellation and recorded outcomes. See [the planner](CHAOS_PLAN.md).
 - [ ] Kill a busy worker and verify task reassignment.
 - [ ] Kill the current leader while work is running.
-- [ ] Delay and drop real protocol messages, including responses.
-- [ ] Partition three coordinators into groups of one and two, including a case
+- [x] Delay and drop real protocol messages, including responses.
+- [x] Block worker links, expire a disconnected worker's assignment, reject its obsolete result, and recover after restoration.
+- [x] Partition three coordinators into groups of one and two, including a case
   where the old leader is isolated.
-- [ ] Heal the partition and restart stopped nodes without clearing their databases.
+- [x] Heal the partition and verify committed log catch-up.
+- [x] Test a total partition: no new commitment until communication returns.
+- [x] Restart stopped nodes without clearing their databases in the process recovery tests.
 - [ ] Lose a completion acknowledgment, change leaders, and retry the completion.
 - [ ] Combine failures in a scripted demo with recorded timing and random seeds.
 
@@ -149,18 +156,26 @@ dashboard shows the same failures occurring in the actual processes and messages
 
 ## 8. Generate benchmark results
 
-- [ ] Compare `SingleCoordinator` and Raft using the same workload, worker count,
-  and failure schedule.
-- [ ] Measure completion time and throughput in tiles per second.
-- [ ] Measure leader election time separately from the time until a new task
-  completion is committed after a failure.
-- [ ] Count task retries, duplicate executions, and accepted completions.
-- [ ] Check for lost committed operations, missing results, and conflicting results.
+- [x] Compare `SingleCoordinator` and Raft using the same workload, worker count,
+  and progress-triggered worker/coordinator failure scenario.
+- [x] Measure completion time and throughput in tiles per second.
+- [x] Measure successful election rounds separately from the time until another
+  accepted tile is observed after a failure.
+- [x] Count recorded task retries and repeated computations; audit accepted results.
+- [x] Check saved committed prefixes and result hashes at recovery/final checkpoints.
+- [x] Add delay, dropped requests/replies, worker disconnection and Raft partition/healing benchmarks.
+- [x] Check that all Raft replicas catch up to the final result manifest and committed prefix.
+- [ ] Extend correctness checks beyond those checkpoints.
 - [ ] Add memory usage and network traffic after the core measurements work.
-- [ ] Repeat experiments and show variation, failed runs, and unavailable metrics.
-- [ ] Save results and display a comparison table and throughput-over-time chart.
+- [x] Repeat experiments and show individual trials, failed runs and unavailable metrics.
+- [x] Save results, display a comparison table and export JSON.
+- [x] Add throughput-over-time charts with failure, election, restoration and recovery markers.
 
-The chart will mark failure and recovery events. I will distinguish repeated
+See [statistics and summaries](STATISTICS.md) for precise timing definitions and
+the limits of checkpoint checks. The summary keeps main events separate from
+routine communication in full history.
+
+The chart marks failure, election and recovery events. I distinguish repeated
 computation from accepting a task completion twice. The single-coordinator
 baseline may stop making progress after its coordinator fails; that is a result
 to report, not a run to hide.
@@ -202,6 +217,6 @@ rules need an explicit design.
 
 ## My next coding task
 
-Continue with **step 7: network failure injection and repeatable chaos experiments**.
+Continue with **step 7: a combined, repeatable chaos demonstration**.
 The first live dashboard is implemented; see [the dashboard guide](DASHBOARD.md).
-Connect network faults to its controls and the existing event format.
+Network faults are connected to the controls and event history; see [network failures](NETWORK_FAILURES.md).
