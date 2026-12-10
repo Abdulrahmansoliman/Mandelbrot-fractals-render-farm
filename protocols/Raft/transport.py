@@ -1,21 +1,26 @@
 import asyncio
 import time
+from copy import deepcopy
 from threading import Lock
 
 import requests
 
 from events import EventRecorder
+from demo_timing import DemoTiming
 from events.context import message_fields, new_message_headers, trace_from_headers
+from network.client import FaultyHttpClient, NetworkFault
 
 
 class RaftTransport:
-    def __init__(self, nodes, request_timeout=1, events=None):
+    def __init__(self, nodes, request_timeout=1, events=None, speed_factor=1):
         self.nodes = dict(nodes)
-        self.request_timeout = request_timeout
+        self.timing = DemoTiming(speed_factor)
+        self.request_timeout = self.timing.scale(request_timeout)
         self.failures = {}
         self.successful_links = set()
         self.log_lock = Lock()
         self.events = events or EventRecorder("transport")
+        self.network = FaultyHttpClient(events=self.events)
 
     def report_send(self, node_id, message, reason=None):
         key = (node_id, message.message_type.value)
@@ -55,12 +60,16 @@ class RaftTransport:
         fields.update(sender=message.node_id, receiver=node_id)
         started = time.monotonic()
         self.events.record("network.send_started", f"Sending {fields['message_type']} to {node_id}.", level="DEBUG", **fields)
+        payload = message.model_dump(mode="json")
+        self.timing.delay_message(self.events, **fields)
         try:
             with requests.Session() as client:
                 client.trust_env = False
-                response = client.post(
+                response = self.network.post(
+                    client,
                     f"{url}/raft/messages",
-                    json=message.model_dump(mode="json"),
+                    sender=message.node_id, receiver=node_id, fields=fields,
+                    json=payload,
                     headers=headers,
                     timeout=self.request_timeout,
                 )
@@ -71,14 +80,16 @@ class RaftTransport:
             self.report_send(node_id, message)
             return True
         except requests.RequestException as error:
-            if isinstance(error, requests.Timeout):
+            if isinstance(error, NetworkFault):
+                reason = str(error)
+            elif isinstance(error, requests.Timeout):
                 reason = f"HTTP timeout ({self.request_timeout}s); delivery is uncertain"
             elif isinstance(error, requests.ConnectionError):
                 reason = "connection failed"
             else:
                 reason = str(error)
             self.events.record("network.send_failed", f"No successful HTTP reply from {node_id}: {reason}.",
-                               level="DEBUG", reason=reason, delivery="uncertain",
+                               level="DEBUG", reason=reason, delivery=getattr(error, "delivery", "uncertain"),
                                duration_ms=round((time.monotonic() - started) * 1000, 3), **fields)
             self.report_send(node_id, message, reason)
             return False
@@ -101,13 +112,18 @@ class RaftTransport:
         fields = trace_from_headers(headers)
         self.events.record("network.send_started", f"Forwarding broadcast to {leader_id}.", level="DEBUG",
                            sender=self.events.node_id, receiver=leader_id, message_type="Broadcast", **fields)
+        payload = {"msg": deepcopy(msg)}
+        self.timing.delay_message(self.events, sender=self.events.node_id, receiver=leader_id,
+                                  message_type="Broadcast", **fields)
         try:
             with requests.Session() as client:
                 client.trust_env = False
-                response = client.post(
+                response = self.network.post(
+                    client,
                     f"{url}/raft/broadcast",
+                    sender=self.events.node_id, receiver=leader_id, fields=fields,
                     params={"forwarded": "true"},
-                    json={"msg": msg},
+                    json=payload,
                     headers=headers,
                     timeout=self.request_timeout,
                 )

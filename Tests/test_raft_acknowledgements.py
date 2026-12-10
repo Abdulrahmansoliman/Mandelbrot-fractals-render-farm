@@ -43,6 +43,7 @@ async def test_acknowledgements():
             assert node.sent_length["node_2"] == 6
             assert node.acked_length["node_2"] == 2
             assert node.current_term == 5
+            assert node.replication_acks == {}, "Rejected and old-term responses are not successful contact"
 
             node.replication_deadline = float("inf")
             await node.receive_log_response("node_2", 5, 0, False, 6, conflict_term=2, conflict_index=2)
@@ -61,12 +62,15 @@ async def test_acknowledgements():
                 await node.receive_log_response("node_2", 5, 6, True, 2)
                 assert commit.call_count == 1
                 assert node.sent_length["node_2"] == node.acked_length["node_2"] == 6
+                assert node.replication_acks["node_2"][0] == 5
                 await node.receive_log_response("node_2", 5, 6, True, 2)
                 assert commit.call_count == 2
+                contact = node.replication_acks.copy()
                 await node.receive_log_response("node_2", 5, 3, True, 2)
                 await node.receive_log_response("node_2", 5, 99, True, 2)
                 await node.receive_log_response("node_2", 5, 0, False, 6, conflict_index=0)
                 assert commit.call_count == 2
+                assert node.replication_acks == contact
                 assert node.sent_length["node_2"] == node.acked_length["node_2"] == 6
             assert node.commit_length == 0
             assert node.delivered_messages == []
@@ -93,6 +97,7 @@ async def test_acknowledgements():
                 commit.assert_not_called()
             node.recover_crash()
             assert node.current_term == 6 and node.voted_for is None
+            assert node.replication_acks == {}, "Contact observations must reset on restart"
         finally:
             node.close()
 

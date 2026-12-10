@@ -53,6 +53,7 @@ class RaftNode:
         self.acked_length = {}
         self.replication_deadline = 0
         self.last_replication_report = {}
+        self.replication_acks = {}
 
         self.reset_election_timer()
 
@@ -159,6 +160,7 @@ class RaftNode:
         self.current_leader = self.node_id
         self.sent_length = {}
         self.acked_length = {self.node_id: len(self.logs)}
+        self.replication_acks = {}
         for follower in self.nodes:
             if follower != self.node_id:
                 self.sent_length[follower] = len(self.logs)
@@ -251,6 +253,7 @@ class RaftNode:
 
         if success:
             if self.acked_length[follower_id] <= ack <= len(self.logs):
+                self.replication_acks[follower_id] = (term, time.monotonic())
                 previous_ack = self.acked_length[follower_id]
                 self.sent_length[follower_id] = max(self.sent_length[follower_id], ack)
                 self.acked_length[follower_id] = ack
