@@ -30,6 +30,8 @@ class RaftNode:
         self.broadcast_lock = asyncio.Lock()
         self.replication_tasks = {}
         self.on_commit = None
+        self.event_loop_lag_ms = 0
+        self.max_event_loop_lag_ms = 0
         if transport is None:
             self.transport = RaftTransport(self.nodes, events=self.events)
         else:
@@ -470,7 +472,10 @@ class RaftNode:
                         await self.replicate_to_followers()
                 elif time.monotonic() >= self.election_deadline:
                     await self.suspect()
+                wake_at = time.monotonic() + 0.05
                 await asyncio.sleep(0.05)
+                self.event_loop_lag_ms = max(0, (time.monotonic() - wake_at) * 1000)
+                self.max_event_loop_lag_ms = max(self.max_event_loop_lag_ms, self.event_loop_lag_ms)
         finally:
             await self.finish_replication()
 

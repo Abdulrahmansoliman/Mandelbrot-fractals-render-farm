@@ -74,6 +74,7 @@ export class SimulationControls {
       creating_job: 'Committing the new job…', failed: 'Simulation could not start'};
     const pace = {1: 'Normal pace', 3: 'Slow demo', 6: 'Extra slow demo'}[settings.speed_factor || 1];
     byId('simulation-status').textContent = `${labels[phase] || phase} · ${coordinator_count} coordinators · ${settings.worker_count} workers configured · ${pace}`;
+    if (this.info.execution === 'docker') byId('simulation-status').textContent += ' · Coordinators in Docker; workers local';
     const starting = Object.entries(this.info.startup || {}).filter(([, node]) => node.state === 'starting');
     if (starting.length) {
       byId('simulation-status').textContent += ' · Waiting for HTTP readiness: '

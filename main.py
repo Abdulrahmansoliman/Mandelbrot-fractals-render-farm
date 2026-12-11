@@ -4,8 +4,9 @@ from pathlib import Path
 
 import uvicorn
 
-from cluster.manager import ClusterManager
+from cluster.runtime import create_manager
 from cluster.server import create_app
+from dashboard.auth import read_credentials
 from protocols.Raft.run import nodes as raft_nodes
 
 
@@ -28,11 +29,19 @@ def main(
     port=8080,
     task_timeout=30,
     database_dir=None,
+    execution="local",
+    node_addresses=None,
 ):
+    try:
+        read_credentials(required=True)
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     if mode == "raft":
         nodes = raft_nodes
     else:
         nodes = {"node_1": "http://127.0.0.1:8000"}
+    if node_addresses is not None:
+        nodes = node_addresses
 
     if database_dir is None:
         database_dir = Path(__file__).resolve().parent / "data" / "raft"
@@ -48,10 +57,11 @@ def main(
             raise SystemExit(
                 f"Cannot start: {host}:{port} is already in use.\n"
                 "If another render farm is running, press Ctrl+C in its terminal, "
-                "then run python main.py again."
+                "then run this launcher again."
             ) from None
         listener.listen()
-        manager = ClusterManager(
+        manager = create_manager(
+            execution=execution,
             nodes=nodes,
             database_dir=database_dir,
             worker_count=worker_count,

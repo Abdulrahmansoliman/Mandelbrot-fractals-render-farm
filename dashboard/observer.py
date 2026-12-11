@@ -37,6 +37,9 @@ def snapshot(coordinator, node=None, job_id=None):
         "commit_length": node.commit_length if node else None,
         "applied_length": coordinator.applied_length if node else None,
         "heartbeat_interval": node.heartbeat_interval if node else None,
+        "storage": node.storage.get_metrics() if node else None,
+        "event_loop_lag_ms": round(node.event_loop_lag_ms, 3) if node else None,
+        "max_event_loop_lag_ms": round(node.max_event_loop_lag_ms, 3) if node else None,
         "replication_ack_age": {
             peer: max(0, time.monotonic() - received_at)
             for peer, (term, received_at) in node.replication_acks.items()

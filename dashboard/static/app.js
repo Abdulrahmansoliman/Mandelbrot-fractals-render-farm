@@ -3,7 +3,7 @@ import {byId, getJSON, post, request} from './api.js';
 import {ClusterView} from './cluster.js?v=idempotency-26';
 import {Timeline} from './timeline.js';
 import {TilePreview} from './preview.js?v=message-lanes-5';
-import {SimulationControls} from './simulation.js?v=workspace-25';
+import {SimulationControls} from './simulation.js?v=docker-27';
 import {ElectionTrail} from './election.js?v=demo-pace-8';
 import {HistoryView} from './history.js';
 import {NetworkControls} from './network.js?v=workspace-25';

@@ -54,6 +54,7 @@ class ClusterManager:
         if mode == "single":
             job = RenderJob.model_validate(job).model_dump(mode="json")
         self.mode = mode
+        self.execution = "local"
         self.nodes = nodes.copy()
         self.database_dir = Path(database_dir)
         self.job = job
@@ -94,7 +95,7 @@ class ClusterManager:
             try:
                 configuration = {"run_id": self.run_id, "simulation_id": self.simulation_id,
                                  "started_at": datetime.now(timezone.utc).isoformat(),
-                                 "mode": self.mode, "nodes": self.nodes,
+                                 "mode": self.mode, "execution": self.execution, "nodes": self.nodes,
                                  "worker_count": self.worker_manager.worker_count, "task_timeout": self.task_timeout,
                                  "speed_factor": self.speed_factor, "job": self.job}
                 try:

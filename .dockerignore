@@ -1,0 +1,17 @@
+.git
+.venv
+.codex
+.agents
+__pycache__
+**/__pycache__
+*.pyc
+data
+Tests
+docs
+.env
+.env.*
+*.sqlite*
+*.db
+*.log
+*.jsonl
+.task-inspection-*

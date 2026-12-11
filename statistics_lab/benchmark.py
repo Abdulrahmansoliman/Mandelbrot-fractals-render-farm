@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from cluster.manager import ClusterManager
+from cluster.runtime import create_manager
 from coordinator.job import RenderJob
 from dashboard.gateway import DashboardGateway
 from statistics_lab.audit import lost_entries
@@ -172,11 +172,12 @@ class BenchmarkService:
         if mode == "single" and settings.scenario in PARTITION_SCENARIOS:
             return {"mode": mode, "trial": trial, "status": "not_applicable", "simulation_id": None,
                     "reason": "Coordinator partitions require multiple coordinators. This scenario runs only on Raft."}
-        manager = ClusterManager(addresses(3 if mode == "raft" else 1), self.directory / uuid4().hex,
+        manager = create_manager(addresses(3 if mode == "raft" else 1), self.directory / uuid4().hex,
+                                 execution=self.simulation.manager.execution,
                                  mode=mode, worker_count=settings.worker_count, task_timeout=settings.task_timeout,
                                  job=settings.job.model_dump(mode="json"), events_root=self.simulation.events_root)
         total = len(TileGenerator(settings.job.model_dump(mode="json")).generate_tiles())
-        result = {"mode": mode, "trial": trial, "run_id": manager.run_id, "simulation_id": manager.simulation_id,
+        result = {"mode": mode, "execution": manager.execution, "trial": trial, "run_id": manager.run_id, "simulation_id": manager.simulation_id,
                   "status": "running", "total_tiles": total, "completion_seconds": None, "tiles_per_second": None,
                   "recovery_seconds": None, "after_restore_seconds": None, "failure_injected": False, "failure_target": None,
                   "missing_results": None, "lost_committed_operations": None, "lost_accepted_results": None,

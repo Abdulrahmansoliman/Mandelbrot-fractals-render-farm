@@ -36,7 +36,8 @@ class TaskCompletion(WorkerRequest):
 
 
 def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_timeout=5, task_timeout=30, max_attempts=3,
-               event_dir=None, run_id=None, network_path=None, speed_factor=1):
+               event_dir=None, run_id=None, network_path=None, speed_factor=1, client_nodes=None):
+    client_nodes = nodes if client_nodes is None else client_nodes
     timing = DemoTiming(speed_factor)
 
     async def check_task_timeouts(coordinator):
@@ -130,6 +131,9 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             "votes_received": sorted(node.votes_received),
             "log_length": len(node.logs),
             "commit_length": node.commit_length,
+            "storage": node.storage.get_metrics(),
+            "event_loop_lag_ms": round(node.event_loop_lag_ms, 3),
+            "max_event_loop_lag_ms": round(node.max_event_loop_lag_ms, 3),
             "delivered_count": len(node.delivered_messages),
             "received_requests": app.state.received_requests,
             "received_from": sorted(app.state.received_from),
@@ -163,7 +167,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(status_code=503, detail={
                 "message": str(error),
                 "leader_id": node.current_leader,
-                "leader_url": nodes.get(node.current_leader),
+                "leader_url": client_nodes.get(node.current_leader),
             }) from error
         response = result.copy()
         response["job"] = coordinator.job
@@ -183,7 +187,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(status_code=503, detail={
                 "message": str(error),
                 "leader_id": node.current_leader,
-                "leader_url": nodes.get(node.current_leader),
+                "leader_url": client_nodes.get(node.current_leader),
             }) from error
 
     @app.post("/tasks/complete")
@@ -209,7 +213,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(status_code=503, detail={
                 "message": str(error),
                 "leader_id": node.current_leader,
-                "leader_url": nodes.get(node.current_leader),
+                "leader_url": client_nodes.get(node.current_leader),
             }) from error
 
     @app.post("/tasks/{task_id}/resend-completion")
@@ -223,7 +227,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(409, str(error)) from error
         except (ValueError, RuntimeError, TimeoutError) as error:
             raise HTTPException(503, {"message": str(error), "leader_id": node.current_leader,
-                                      "leader_url": nodes.get(node.current_leader)}) from error
+                                      "leader_url": client_nodes.get(node.current_leader)}) from error
 
     @app.post("/tasks/{task_id}/retry")
     async def retry_failed_task(request: FailedTaskRetry, task_id: int = Path(ge=0)):
@@ -236,7 +240,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(409, str(error)) from error
         except (ValueError, RuntimeError, TimeoutError) as error:
             raise HTTPException(503, {"message": str(error), "leader_id": node.current_leader,
-                                      "leader_url": nodes.get(node.current_leader)}) from error
+                                      "leader_url": client_nodes.get(node.current_leader)}) from error
 
     @app.get("/jobs/status")
     async def get_job_status(http: Request):
@@ -249,7 +253,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(status_code=503, detail={
                 "message": str(error),
                 "leader_id": node.current_leader,
-                "leader_url": nodes.get(node.current_leader),
+                "leader_url": client_nodes.get(node.current_leader),
             }) from error
 
     def check_worker_link(worker_id):
@@ -272,7 +276,7 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
             raise HTTPException(status_code=503, detail={
                 "message": str(error),
                 "leader_id": node.current_leader,
-                "leader_url": nodes.get(node.current_leader),
+                "leader_url": client_nodes.get(node.current_leader),
             }) from error
 
         disposition = "attachment" if download else "inline"

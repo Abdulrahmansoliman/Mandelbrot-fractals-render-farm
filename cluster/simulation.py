@@ -9,7 +9,7 @@ from uuid import UUID, uuid4
 import requests
 from pydantic import BaseModel, ConfigDict, Field
 
-from cluster.manager import ClusterManager
+from cluster.runtime import create_manager
 from cluster.chaos_plan import ChaosStep, validate_plan
 from cluster.chaos_runner import ChaosRunner
 from coordinator.job import RenderJob
@@ -51,7 +51,8 @@ class SimulationManager:
 
     def _build(self, database_dir, simulation_id=None, settings=None):
         settings = settings or self.settings
-        return ClusterManager(
+        return create_manager(
+            execution=self.manager.execution,
             nodes=self.manager.nodes, database_dir=database_dir, mode=self.manager.mode,
             worker_count=settings.worker_count, task_timeout=settings.task_timeout,
             speed_factor=settings.speed_factor,
@@ -66,6 +67,7 @@ class SimulationManager:
             info = {"phase": self.phase, "error": self.error, "run_id": manager.run_id,
                     "simulation_id": manager.simulation_id,
                     "settings": self.settings.model_dump(mode="json"), "mode": manager.mode,
+                    "execution": manager.execution,
                     "coordinator_count": len(manager.nodes)}
             chaos = self.chaos
         info["startup"] = manager.get_startup_status()

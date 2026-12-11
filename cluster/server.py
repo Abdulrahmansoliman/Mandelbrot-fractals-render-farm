@@ -8,6 +8,7 @@ from statistics_lab.routes import install_statistics
 from cluster.simulation import SimulationManager, SimulationSettings
 from coordinator.job import RenderJob
 from dashboard.routes import install_dashboard
+from dashboard.auth import install_auth, read_credentials
 from cluster.network_routes import install_network_routes
 
 
@@ -21,6 +22,7 @@ class NewSimulation(SimulationSettings):
 
 
 def create_app(manager, auto_start=True):
+    credentials = read_credentials()
     simulation = SimulationManager(manager)
     benchmarks = BenchmarkService(simulation)
 
@@ -160,4 +162,5 @@ def create_app(manager, auto_start=True):
             raise HTTPException(status_code=503, detail=str(error)) from error
         return {"worker_id": worker_id, "restarted": restarted}
 
+    install_auth(app, credentials)
     return app
