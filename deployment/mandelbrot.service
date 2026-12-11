@@ -1,12 +1,10 @@
 [Unit]
-Description=Mandelbrot private simulation dashboard
-After=network-online.target docker.service
-Requires=docker.service
+Description=Mandelbrot process simulation dashboard
+After=network-online.target
 
 [Service]
 User=mandelbrot
 Group=mandelbrot
-SupplementaryGroups=docker
 WorkingDirectory=/opt/mandelbrot
 EnvironmentFile=/etc/mandelbrot.env
 Environment=PYTHONUNBUFFERED=1

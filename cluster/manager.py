@@ -139,6 +139,8 @@ class ClusterManager:
         address = urlsplit(self.nodes[node_id])
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.bind((address.hostname, address.port))
         listener.listen()
         if self.mode == "raft":
@@ -239,7 +241,8 @@ class ClusterManager:
                 self._record_exit(node_id, process)
                 return False
             self.events.record("process.kill_requested", f"Killing {node_id}.", process_id=node_id, process_pid=process.pid)
-            process.terminate()
+            # A chaos kill must stop immediately, not wait for HTTP shutdown.
+            process.kill()
             process.join()
             self._record_exit(node_id, process)
             return True

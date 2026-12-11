@@ -1,5 +1,6 @@
 import os
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from cluster.simulation import SimulationSettings
@@ -16,7 +17,23 @@ class SmallVmTests(unittest.TestCase):
             self.assertEqual(settings["initial_job"]["width"], 400)
             self.assertEqual(settings["host"], "127.0.0.1")
             self.assertEqual(len(settings["node_addresses"]), 3)
+            self.assertEqual(settings["execution"], "local")
+            self.assertEqual(settings["database_dir"].name, "raft-processes")
+            self.assertNotIn("FARM_DOCKER_MEMORY", os.environ)
+
+    def test_docker_remains_opt_in_with_separate_storage(self):
+        with patch.dict(os.environ, {"FARM_EXECUTION": "docker", "FARM_DATA_DIR": "saved"}, clear=True), \
+             patch("deployment.small_vm.main") as start:
+            run()
+            self.assertEqual(start.call_args.kwargs["execution"], "docker")
+            self.assertEqual(start.call_args.kwargs["database_dir"], Path("saved") / "raft")
             self.assertEqual(os.environ["FARM_DOCKER_MEMORY"], "160m")
+
+    def test_invalid_runtime_fails_before_starting(self):
+        with patch.dict(os.environ, {"FARM_EXECUTION": "typo"}), patch("deployment.small_vm.main") as start:
+            with self.assertRaises(ValueError):
+                run()
+            start.assert_not_called()
 
     def test_limits_apply_to_simulations_and_benchmarks(self):
         job = {"width": 400, "height": 300, "tile_size": 50}

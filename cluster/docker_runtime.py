@@ -99,6 +99,9 @@ class DockerContainer:
             self.docker.run("kill", self.container_id)
         self.state(fresh=True)
 
+    def kill(self):
+        self.terminate()
+
     def join(self, timeout=15):
         if self.is_alive():
             self.docker.run("wait", self.container_id, timeout=timeout)
