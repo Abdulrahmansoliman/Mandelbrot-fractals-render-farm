@@ -107,6 +107,24 @@ class DockerRuntimeTests(unittest.TestCase):
         self.assertFalse(self.manager.paused)
         self.assertTrue(all(not state["Paused"] for state in self.docker.states.values()))
 
+    def test_restart_can_retry_after_container_creation_fails(self):
+        self.manager.start(start_workers=False)
+        self.manager.kill_node("node_1")
+        old = self.manager.node_processes["node_1"]
+        original_run = self.docker.run
+
+        def fail_launch(*args, **kwargs):
+            if args[0] == "run" and "--detach" in args:
+                raise RuntimeError("Injected container creation failure")
+            return original_run(*args, **kwargs)
+
+        with patch.object(self.docker, "run", side_effect=fail_launch):
+            with self.assertRaisesRegex(RuntimeError, "creation failure"):
+                self.manager.restart_node("node_1")
+        self.assertTrue(old.removed)
+        self.assertTrue(self.manager.restart_node("node_1"))
+        self.assertEqual(self.docker.calls.count(("rm", old.container_id)), 1)
+
     def test_startup_failure_cleans_owned_containers(self):
         self.manager._wait_until_ready.side_effect = RuntimeError("not ready")
         with self.assertRaisesRegex(RuntimeError, "not ready"):

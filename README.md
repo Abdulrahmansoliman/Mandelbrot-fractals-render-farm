@@ -44,6 +44,9 @@ Build with `docker build -t mandelbrot-coordinator:local .`, then run
 dashboard remain local; each coordinator has separate persistent storage.
 The local mode below remains available.
 
+For the public Azure HTTPS deployment, optional SSH access and smaller workload limits, see
+[the Azure deployment guide](docs/AZURE.md).
+
 From the project folder, with my virtual environment activated, I run:
 
 ```powershell

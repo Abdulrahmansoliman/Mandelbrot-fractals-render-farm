@@ -7,9 +7,10 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cluster.runtime import create_manager
+from cluster.limits import check_small_vm_limits
 from cluster.chaos_plan import ChaosStep, validate_plan
 from cluster.chaos_runner import ChaosRunner
 from coordinator.job import RenderJob
@@ -24,6 +25,11 @@ class SimulationSettings(BaseModel):
     speed_factor: Literal[1, 3, 6] = 1
     job: RenderJob | None = None
     chaos_plan: list[ChaosStep] = Field(default_factory=list, max_length=30)
+
+    @model_validator(mode="after")
+    def check_host_limits(self):
+        check_small_vm_limits(self.worker_count, self.job)
+        return self
 
 
 class SimulationManager:
@@ -214,7 +220,8 @@ class SimulationManager:
             self.chaos.cancel()
 
     def cancel_chaos(self, run_id):
-        with self.lock:
+        # A running action owns self.lock; cancellation only stops pending actions.
+        with self.observation_lock:
             self._check_run(run_id)
             self._cancel_chaos()
             return self.get_info()

@@ -1,10 +1,14 @@
-from multiprocessing import Process
+from multiprocessing import get_context
 from threading import Lock
 import time
 
 from worker.worker import Worker
 from demo_timing import DemoTiming
 from events import EventRecorder
+
+# Start a fresh interpreter: fork would copy the dashboard's open HTTP sockets
+# and thread locks into workers on older Linux Python versions.
+Process = get_context("spawn").Process
 
 
 def run_worker(worker_id, coordinator_url, event_dir=None, run_id=None, speed_factor=1, network_path=None, coordinator_nodes=None):

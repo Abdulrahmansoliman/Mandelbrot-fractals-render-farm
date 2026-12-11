@@ -31,6 +31,7 @@ def main(
     database_dir=None,
     execution="local",
     node_addresses=None,
+    initial_job=None,
 ):
     try:
         read_credentials(required=True)
@@ -49,6 +50,8 @@ def main(
     with socket.socket() as listener:
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             listener.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             listener.bind((host, port))
         except OSError as error:
@@ -66,7 +69,7 @@ def main(
             database_dir=database_dir,
             worker_count=worker_count,
             mode=mode,
-            job=job,
+            job=job if initial_job is None else initial_job,
             task_timeout=task_timeout,
             events_root=database_dir.parent / "events",
         )

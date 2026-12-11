@@ -1,0 +1,20 @@
+[Unit]
+Description=Mandelbrot private simulation dashboard
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=mandelbrot
+Group=mandelbrot
+SupplementaryGroups=docker
+WorkingDirectory=/opt/mandelbrot
+EnvironmentFile=/etc/mandelbrot.env
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/mandelbrot/.venv/bin/python -m deployment.small_vm
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+KillSignal=SIGINT
+
+[Install]
+WantedBy=multi-user.target

@@ -26,6 +26,8 @@ class ChaosRunner:
         if not self.steps:
             return
         with self.lock:
+            if self.cancelled.is_set():
+                return
             self.started = time.monotonic()
             self.started_at = datetime.now(timezone.utc).isoformat()
             self.phase = "running"
@@ -80,6 +82,8 @@ class ChaosRunner:
                         continue
                     actual = round(time.monotonic() - self.started, 2)
                     with self.lock:
+                        if self.cancelled.is_set():
+                            return
                         self.results[index].update(status="running", actual_seconds=actual)
                     self.manager.events.record("chaos.action_started", f"Chaos step {index + 1}: {step.action} at +{actual:g}s.",
                                                step=index + 1, scheduled_seconds=step.after_seconds, actual_seconds=actual)
@@ -94,8 +98,10 @@ class ChaosRunner:
                     break
 
         with self.simulation.access() as current:
-            if not self.cancelled.is_set() and current is self.manager:
+            if current is self.manager:
                 with self.lock:
+                    if self.cancelled.is_set():
+                        return
                     self.phase = "finished"
                     self.finished = time.monotonic()
                 self.manager.events.record("chaos.finished", "Chaos plan finished. Check the action results and recovery status.")

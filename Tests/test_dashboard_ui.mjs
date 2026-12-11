@@ -82,6 +82,19 @@ assert.equal(draws.length, 1, 'A response for an old job must not paint the new 
 
 const {ClusterView} = await import('../dashboard/static/cluster.js');
 const cluster = new ClusterView(() => {});
+const statusClasses = new Map();
+const statusButtons = ['kill', 'restart'].map(action => ({dataset: {action}}));
+const statusCard = {dataset: {endpoint: 'node_1'},
+  classList: {toggle(name, value) { statusClasses.set(name, value); }},
+  querySelector() { return {setAttribute() {}}; }, querySelectorAll() { return statusButtons; }};
+cluster.state = {simulation_phase: 'running'};
+cluster.updateCard(statusCard, null, 'Status unknown');
+assert.equal(statusClasses.get('stopped'), false, 'Unknown status is not proof of a stopped node');
+assert.ok(statusButtons.every(button => button.disabled), 'Unknown status must not enable an unsafe restart');
+cluster.updateCard(statusCard, false, 'Stopped');
+assert.equal(statusButtons[1].disabled, false, 'A confirmed stopped node can be restarted');
+cluster.updateCard(statusCard, true, 'Follower');
+assert.equal(statusButtons[0].disabled, false, 'A confirmed live node can be killed');
 cluster.cards.set('node_1', {dataset: {endpoint: 'node_1', position: '0'}, getBoundingClientRect: () => ({left: 0, top: 132, height: 120, width: 150})});
 cluster.cards.set('node_2', {dataset: {endpoint: 'node_2', position: '1'}, getBoundingClientRect: () => ({left: 300, top: 132, height: 120, width: 150})});
 element('nodes').getBoundingClientRect = () => ({left: 0, top: 132, height: 120, width: 800});

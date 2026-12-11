@@ -23,13 +23,13 @@ class DashboardGateway:
     def _observe_node(self, item):
         node_id, process = item
         result = {"node_id": node_id, **process, "reachable": False, "state": None}
-        if not process["alive"]:
+        if process["alive"] is False:
             result["error"] = "Process has not started yet" if process.get("startup_state") == "not_started" else "Process stopped"
             return result
         try:
             response = self._request(node_id, "GET", "/dashboard/snapshot", timeout=2)
             response.raise_for_status()
-            result.update(reachable=True, state=response.json())
+            result.update(alive=True, reachable=True, state=response.json())
         except requests.Timeout:
             result["error"] = "No status reply within 2 seconds. The process is alive; retrying automatically."
         except requests.ConnectionError:
@@ -38,6 +38,8 @@ class DashboardGateway:
             result["error"] = f"The status endpoint returned HTTP {error.response.status_code}. The process is alive."
         except (requests.RequestException, ValueError):
             result["error"] = "Could not read the node's status response. The process is alive; retrying automatically."
+        if not result["reachable"] and process.get("process_status_error"):
+            result["error"] = "Container status unavailable; HTTP probe also failed. Retrying automatically."
         return result
 
     def get_state(self):

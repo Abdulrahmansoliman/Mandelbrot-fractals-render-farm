@@ -38,11 +38,14 @@ class DockerClusterManager(ClusterManager):
     def _spawn_node(self, node_id, listener):
         old = self.node_processes.get(node_id)
         if old is not None:
-            self.docker.run("rm", old.container_id)
-            old.removed = True
-            self.containers.remove(old.container_id)
+            with old.lock:
+                if not old.removed:
+                    self.docker.run("rm", old.container_id)
+                    old.removed = True
+                    self.containers.remove(old.container_id)
         port = urlsplit(self.nodes[node_id]).port
-        listener.bind(("127.0.0.1", port))
+        # Docker binds the published port. A separate probe can reject a valid
+        # Linux restart while old connections are still in TIME_WAIT.
         listener.close()
         volume = DockerStorage(self.docker, self.image, self.database_dir).prepare(node_id)
         events = self.event_dir.resolve()
@@ -101,14 +104,20 @@ class DockerClusterManager(ClusterManager):
             finally:
                 self.paused = bool(self.paused_containers or self.process_pause.suspended)
 
-    def _record_exit(self, node_id, process):
+    def _process_status(self, process):
+        return process.observation()
+
+    def _record_exit(self, node_id, process, observed=None):
+        if observed is None:
+            state = process.state(fresh=True)
+            observed = {"exit_code": state["ExitCode"], "pid": process._pid}
         with self.observation_lock:
             if process.container_id in self.reported_exits:
                 return
             self.reported_exits.add(process.container_id)
-        self.events.record("process.exit_observed", f"Observed {node_id} container exit with code {process.exitcode}.",
+        self.events.record("process.exit_observed", f"Observed {node_id} container exit with code {observed['exit_code']}.",
                            process_id=node_id, container_id=process.container_id,
-                           process_pid=process.pid, exit_code=process.exitcode, kind="coordinator")
+                           process_pid=observed["pid"], exit_code=observed["exit_code"], kind="coordinator")
 
     def stop(self):
         with self.lock:

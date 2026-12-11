@@ -1,9 +1,17 @@
 export async function request(path, options = {}) {
-  const response = await fetch(path, {signal: AbortSignal.timeout(25000), ...options});
+  let response;
+  try {
+    response = await fetch(path, {signal: AbortSignal.timeout(25000), ...options});
+  } catch (cause) {
+    const reading = !options.method || options.method === 'GET';
+    const message = cause.name === 'TimeoutError' ? 'The server took too long to respond.' : 'Could not reach the dashboard server.';
+    throw new Error(`${message} ${reading ? 'Try refreshing this view.' : 'The action may still have run; check its status before retrying.'}`, {cause});
+  }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     const detail = body.detail;
-    const message = typeof detail === 'string' ? detail : detail?.message;
+    const message = typeof detail === 'string' ? detail : Array.isArray(detail)
+      ? detail.map(item => item.msg).filter(Boolean).join('; ') : detail?.message;
     const error = new Error(message || `Request failed (${response.status}). Check the current state and retry.`);
     error.status = response.status;
     throw error;

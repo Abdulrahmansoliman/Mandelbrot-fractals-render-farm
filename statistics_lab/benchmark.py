@@ -7,9 +7,10 @@ from typing import Literal
 from uuid import UUID, uuid4
 
 import requests
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from cluster.runtime import create_manager
+from cluster.limits import check_small_vm_limits
 from coordinator.job import RenderJob
 from dashboard.gateway import DashboardGateway
 from statistics_lab.audit import lost_entries
@@ -32,6 +33,11 @@ class BenchmarkSettings(BaseModel):
     restart_after: float = Field(default=3, ge=0.5, le=30, allow_inf_nan=False)
     timeout_seconds: float = Field(default=120, ge=10, le=600, allow_inf_nan=False)
     repetitions: int = Field(default=1, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def check_host_limits(self):
+        check_small_vm_limits(self.worker_count, self.job)
+        return self
 
 
 def addresses(count):

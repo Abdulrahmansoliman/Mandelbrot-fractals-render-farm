@@ -4,7 +4,7 @@ import json
 from uuid import uuid4
 from datetime import datetime, timezone
 from contextlib import ExitStack
-from multiprocessing import Process
+from multiprocessing import get_context
 from pathlib import Path
 from threading import RLock
 from urllib.parse import urlsplit
@@ -22,6 +22,9 @@ from events.reader import EventReader
 from network.faults import FaultController
 from dashboard.recovery import RecoveryMonitor
 from cluster.process_pause import ProcessPause
+
+# Local coordinators must not inherit the dashboard's sockets and thread locks.
+Process = get_context("spawn").Process
 
 
 def run_single_node(job, listener, task_timeout, event_dir=None, run_id=None):
@@ -170,7 +173,8 @@ class ClusterManager:
             if info is None:
                 status[node_id] = {"state": "not_started"}
                 continue
-            state = info["state"] if processes[node_id].is_alive() else "stopped"
+            observed = self._process_status(processes[node_id])
+            state = "stopped" if observed["alive"] is False else info["state"]
             elapsed = info.get("duration", time.monotonic() - info["started"])
             status[node_id] = {"state": state, "elapsed_seconds": round(elapsed, 1)}
         return status
@@ -265,6 +269,9 @@ class ClusterManager:
             self._check_running()
             return self.worker_manager.restart(worker_id)
 
+    def _process_status(self, process):
+        return {"alive": process.is_alive(), "pid": process.pid, "exit_code": process.exitcode}
+
     def get_status(self):
         with self.observation_lock:
             processes = self.node_processes.copy()
@@ -272,28 +279,28 @@ class ClusterManager:
         nodes = {}
         for node_id in self.nodes:
             process = processes.get(node_id)
-            alive = process is not None and process.is_alive()
+            observed = self._process_status(process) if process is not None else {"alive": False, "pid": None, "exit_code": None}
+            alive = observed["alive"]
             startup_state = "not_started"
             if process is not None:
-                startup_state = startup.get(node_id, {}).get("state", "starting") if alive else "stopped"
-            if process is not None and not alive:
-                self._record_exit(node_id, process)
+                startup_state = "stopped" if alive is False else startup.get(node_id, {}).get("state", "starting")
+            if process is not None and alive is False:
+                self._record_exit(node_id, process, observed)
             nodes[node_id] = {
                 "url": self.nodes[node_id],
-                "pid": process.pid if process else None,
-                "alive": alive,
-                "exit_code": process.exitcode if process else None,
+                **observed,
                 "startup_state": startup_state,
             }
         return {"mode": self.mode, "run_id": self.run_id, "nodes": nodes, "workers": self.worker_manager.get_status()}
 
-    def _record_exit(self, node_id, process):
+    def _record_exit(self, node_id, process, observed=None):
+        observed = observed or self._process_status(process)
         with self.observation_lock:
-            if process.pid in self.reported_exits:
+            if observed["pid"] in self.reported_exits:
                 return
-            self.reported_exits.add(process.pid)
-        self.events.record("process.exit_observed", f"Observed {node_id} exit with code {process.exitcode}.",
-                           process_id=node_id, process_pid=process.pid, exit_code=process.exitcode, kind="coordinator")
+            self.reported_exits.add(observed["pid"])
+        self.events.record("process.exit_observed", f"Observed {node_id} exit with code {observed['exit_code']}.",
+                           process_id=node_id, process_pid=observed["pid"], exit_code=observed["exit_code"], kind="coordinator")
 
     def get_events(self, after=0, limit=100):
         self.get_status()

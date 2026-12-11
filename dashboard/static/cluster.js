@@ -77,7 +77,7 @@ export class ClusterView {
   }
 
   updateCard(card, alive, role) {
-    card.classList.toggle('stopped', !alive);
+    card.classList.toggle('stopped', alive === false);
     card.classList.toggle('leader', role === 'Leader');
     card.classList.toggle('selected', card.dataset.endpoint === this.selected);
     card.querySelector('.entity-name').setAttribute('aria-pressed', card.dataset.endpoint === this.selected);
@@ -85,7 +85,7 @@ export class ClusterView {
     for (const button of card.querySelectorAll('[data-action]')) {
       if (!button.dataset.busy) button.disabled = this.state.controls_disabled
         || (this.state.simulation_phase && this.state.simulation_phase !== 'running')
-        || (button.dataset.action === 'kill' ? !alive : alive);
+        || (button.dataset.action === 'kill' ? alive !== true : alive !== false);
     }
   }
 
@@ -100,7 +100,8 @@ export class ClusterView {
     for (const [index, node] of nodes.entries()) {
       const local = node.state;
       const role = local?.role || (node.startup_state === 'not_started' ? 'Waiting to start'
-        : node.startup_state === 'starting' ? 'Starting' : node.alive ? 'No status reply' : 'Stopped');
+        : node.startup_state === 'starting' ? 'Starting' : node.alive === null ? 'Status unknown'
+          : node.alive ? 'No status reply' : 'Stopped');
       const card = this.card(node.node_id, 'nodes');
       this.updateCard(card, node.alive, role);
       card.querySelector('.node-term').textContent = local ? `Term ${local.term ?? '—'}` : 'Status unavailable';
@@ -129,14 +130,15 @@ export class ClusterView {
     byId('cluster-summary').textContent = `${responding}/${state.nodes.length} responding to the monitor. Observed leader: ${state.leader_id || 'none'}.`;
     if (state.simulation_phase === 'paused') byId('cluster-summary').textContent = 'Simulation paused. Showing the last snapshot before pause.';
     const health = byId('cluster-health');
-    const alive = state.nodes.filter(node => node.alive).length;
+    const stopped = state.nodes.filter(node => node.alive === false).length;
     health.hidden = false;
     health.textContent = ['starting', 'restarting', 'electing', 'creating_job'].includes(state.simulation_phase)
       ? 'Watching startup and the first election. Process controls become available when startup finishes.'
       : state.simulation_phase === 'paused' ? 'Coordinators and workers are suspended. Resume simulation to continue.'
       : !state.nodes.length ? 'No processes started. Open Configure run to start a simulation.'
       : state.simulation_phase === 'stopped' ? 'Simulation stopped. Use Restart saved simulation to recover this work, or Start new simulation for a fresh job.'
-      : alive < Math.floor(state.nodes.length / 2) + 1 ? 'A majority of coordinators is stopped. Restart nodes to allow Raft to commit work.'
+      : stopped > state.nodes.length - (Math.floor(state.nodes.length / 2) + 1) ? 'Too few coordinators are running for a majority. Restart stopped nodes to allow Raft to commit work.'
+      : state.nodes.some(node => node.alive === null) ? 'Some container statuses are unavailable. Retrying checks automatically; this does not confirm a stopped node.'
       : !state.leader_id ? 'Waiting for an elected leader. Watch the election events below.'
       : state.preview?.tasks.length && state.preview.counts.COMPLETED === state.preview.tasks.length
         ? 'Image finished. Coordinators keep running; start a new simulation to render another image.' : '';
