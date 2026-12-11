@@ -1,5 +1,6 @@
 fastapi==0.163.0
 Pillow==13.0.0
+psutil==7.2.2
 pydantic==2.14.3
 requests==2.34.2
 uvicorn==0.54.0

@@ -43,6 +43,10 @@ def create_app(manager, auto_start=True):
     async def protect_comparison(request, call_next):
         if simulation.benchmark_running and request.method != "GET" and not request.url.path.startswith("/benchmarks/"):
             return JSONResponse({"detail": "A comparison is running. Cancel it or wait before changing the live simulation."}, status_code=409)
+        if simulation.phase in ("paused", "pausing") and request.method != "GET" and request.url.path not in (
+            "/simulation/pause", "/simulation/resume", "/simulation/stop", "/simulation/new", "/simulation/restart", "/simulation/chaos/cancel"
+        ):
+            return JSONResponse({"detail": "Resume the simulation before changing its processes or network."}, status_code=409)
         return await call_next(request)
     install_dashboard(app, simulation)
     install_network_routes(app, simulation)
@@ -75,6 +79,24 @@ def create_app(manager, auto_start=True):
             return simulation.stop(request.run_id)
         except ValueError as error:
             raise HTTPException(409, str(error)) from error
+
+    @app.post("/simulation/pause")
+    def pause_simulation(request: RunRequest):
+        try:
+            return simulation.pause(request.run_id)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except Exception as error:
+            raise HTTPException(503, f"Could not pause the simulation: {error}") from error
+
+    @app.post("/simulation/resume")
+    def resume_simulation(request: RunRequest):
+        try:
+            return simulation.resume(request.run_id)
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+        except Exception as error:
+            raise HTTPException(503, f"Could not resume the simulation: {error}") from error
 
     @app.post("/simulation/chaos/cancel")
     def cancel_chaos(request: RunRequest):

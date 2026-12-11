@@ -21,6 +21,7 @@ from events import EventRecorder
 from events.reader import EventReader
 from network.faults import FaultController
 from dashboard.recovery import RecoveryMonitor
+from cluster.process_pause import ProcessPause
 
 
 def run_single_node(job, listener, task_timeout, event_dir=None, run_id=None):
@@ -62,6 +63,8 @@ class ClusterManager:
         self.node_startup = {}
         self.startup_timeout = 30
         self.running = False
+        self.paused = False
+        self.process_pause = ProcessPause()
         self.lock = RLock()
         self.observation_lock = RLock()
         self.run_id = uuid4().hex
@@ -202,6 +205,23 @@ class ClusterManager:
     def _check_running(self):
         if not self.running:
             raise RuntimeError("The cluster manager is not running")
+        if self.paused:
+            raise RuntimeError("Resume the simulation before changing its processes")
+
+    def pause(self):
+        with self.lock:
+            self._check_running()
+            try:
+                self.process_pause.pause([*self.worker_manager.workers.values(), *self.node_processes.values()])
+            finally:
+                self.paused = bool(self.process_pause.suspended)
+
+    def resume(self):
+        with self.lock:
+            try:
+                self.process_pause.resume()
+            finally:
+                self.paused = bool(self.process_pause.suspended)
 
     def kill_node(self, node_id):
         with self.lock:
@@ -280,6 +300,8 @@ class ClusterManager:
 
     def stop(self):
         with self.lock:
+            self.process_pause.stop()
+            self.paused = False
             self.running = False
             self.events.record("cluster.stopping", "Stopping the cluster processes.")
             try:

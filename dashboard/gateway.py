@@ -11,6 +11,8 @@ class DashboardGateway:
         self.manager = manager
 
     def _request(self, node_id, method, path, timeout=1, **kwargs):
+        if getattr(self.manager, "paused", False):
+            raise HTTPException(409, "Resume the simulation to request live coordinator data")
         if node_id not in self.manager.nodes:
             raise HTTPException(404, "Unknown coordinator")
         url = self.manager.nodes[node_id].rstrip("/")

@@ -21,7 +21,7 @@ def install_dashboard(app, simulation):
 
     @router.get("/state")
     def state():
-        return DashboardGateway(simulation.observe()).get_state()
+        return simulation.dashboard_state()
 
     @router.post("/jobs")
     def create_job(job: RenderJob):

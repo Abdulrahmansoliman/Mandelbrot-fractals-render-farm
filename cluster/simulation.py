@@ -1,5 +1,6 @@
 import json
 import time
+from copy import deepcopy
 from contextlib import contextmanager
 from threading import RLock
 from typing import Literal
@@ -12,6 +13,7 @@ from cluster.manager import ClusterManager
 from cluster.chaos_plan import ChaosStep, validate_plan
 from cluster.chaos_runner import ChaosRunner
 from coordinator.job import RenderJob
+from dashboard.gateway import DashboardGateway
 
 
 class SimulationSettings(BaseModel):
@@ -34,6 +36,7 @@ class SimulationManager:
         self.phase = "stopped"
         self.error = None
         self.chaos = None
+        self.paused_state = None
         self.benchmark_running = False
         self.settings = SimulationSettings(worker_count=manager.worker_manager.worker_count,
                                            task_timeout=manager.task_timeout, job=manager.job,
@@ -74,6 +77,52 @@ class SimulationManager:
     def observe(self):
         with self.observation_lock:
             return self.manager
+
+    def dashboard_state(self):
+        with self.observation_lock:
+            if self.phase == "paused" and self.paused_state is not None:
+                return deepcopy(self.paused_state)
+            manager = self.manager
+        return DashboardGateway(manager).get_state()
+
+    def pause(self, run_id):
+        with self.lock:
+            self._check_run(run_id)
+            if self.phase == "paused":
+                return self.get_info()
+            if self.phase != "running":
+                raise ValueError("Only a running simulation can be paused")
+            self._set_phase("pausing")
+            try:
+                snapshot = DashboardGateway(self.manager).get_state()
+                snapshot["snapshot_paused"] = True
+                with self.observation_lock:
+                    self.paused_state = snapshot
+                if self.chaos:
+                    self.chaos.pause()
+                self.manager.pause()
+            except Exception:
+                if not self.manager.paused and self.chaos:
+                    self.chaos.resume()
+                self._set_phase("paused" if self.manager.paused else "running")
+                raise
+            self._set_phase("paused")
+            self.manager.events.record("simulation.paused", "Paused coordinator and worker processes and scheduled chaos. Showing the last snapshot before pause.")
+            return self.get_info()
+
+    def resume(self, run_id):
+        with self.lock:
+            self._check_run(run_id)
+            if self.phase == "running":
+                return self.get_info()
+            if self.phase != "paused":
+                raise ValueError("Only a paused simulation can be resumed")
+            self.manager.resume()
+            if self.chaos:
+                self.chaos.resume()
+            self._set_phase("running")
+            self.manager.events.record("simulation.resumed", "Resumed the same processes. Elapsed real-time deadlines may trigger elections or retries.")
+            return self.get_info()
 
     def _set_phase(self, phase, error=None):
         with self.observation_lock:

@@ -83,6 +83,7 @@ class EventStatistics:
                 self.election_seconds.append(round(seconds_between(self.elections[election], event), 4))
             self.highlight(event)
         important = {
+            "simulation.paused", "simulation.resumed",
             "cluster.started", "cluster.stopped", "process.kill_requested", "process.restart_requested",
             "process.startup_timeout", "worker.error", "network.partition_created", "network.rules_changed",
             "network.restored", "network.recovery_observed", "chaos.started", "chaos.action_finished",
