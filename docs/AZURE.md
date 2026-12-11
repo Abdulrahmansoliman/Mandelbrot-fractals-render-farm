@@ -42,20 +42,69 @@ Upload the source into `/opt/mandelbrot` on the dedicated VM, then run:
 sudo bash /opt/mandelbrot/deployment/install_ubuntu.sh
 ```
 
-The installer installs Docker and Python, builds the coordinator image, generates
-a random dashboard password in root-only `/etc/mandelbrot.env`, and enables the
-`mandelbrot` systemd service. State lives under `/var/lib/mandelbrot` and in Docker
-volumes on the persistent OS disk. The dedicated service account controls Docker;
-its Docker group access is privileged. No cloud registry is required.
+The installer installs Python, generates a random dashboard password in root-only
+`/etc/mandelbrot.env`, and enables the `mandelbrot` systemd service. Docker is not
+required. The dashboard starts separate coordinator and worker processes on the VM.
+Set `FARM_EXECUTION=local` in `/etc/mandelbrot.env` for this default runtime.
 
-The small VM launcher uses three coordinator containers, one worker, a 400 x 300
-image, 50-pixel tiles and 100 iterations. Each coordinator is limited to 160 MiB.
+The small VM launcher uses three coordinator processes, one worker, a 400 x 300
+image, 50-pixel tiles and 100 iterations. Processes have separate memory and
+SQLite files, but no per-container memory limit or container isolation.
 Simulation and comparison requests allow 1 to 3 workers and are limited to 120,000 pixels,
 200 iterations, 96 tiles and tile size at most 100. Normal local mode is unaffected.
 These are conservative starting settings, not proof that the VM has enough RAM:
 validate rendering and leader recovery on the actual VM and check for OOM kills.
 
-## Validation on the deployed VM
+## Saved Docker version and storage separation
+
+Git tag `docker-azure-2026-12-11` and branch `archive/docker-azure-2026-12-11`
+preserve the complete Docker deployment before the process switch, including the
+authentication, storage, network recovery and dashboard responsiveness fixes.
+The current process runtime retains those shared fixes; it is not an old-code rollback.
+
+Process databases and their current simulation pointer live in
+`/var/lib/mandelbrot/raft-processes`. Existing Docker metadata stays under
+`/var/lib/mandelbrot/raft`, and its SQLite databases stay in Docker volumes.
+Both runtimes read saved event history from `/var/lib/mandelbrot/events`.
+The first process run starts fresh; a Docker saved job is not silently loaded as
+an empty process database. Do not copy a live SQLite database with `cp`.
+
+To inspect the archive without changing your checkout:
+
+```bash
+git worktree add ../mandelbrot-docker docker-azure-2026-12-11
+```
+
+To run Docker again on the existing VM: stop the simulation and dashboard,
+start Docker, ensure the service account has Docker access, set
+`FARM_EXECUTION=docker` in `/etc/mandelbrot.env`, then start the dashboard.
+The retained `mandelbrot-coordinator:local` image and volumes are required.
+Only one runtime may use dashboard port 8081 and coordinator ports 8111-8113.
+Switching back to `FARM_EXECUTION=local` selects the process data again.
+On this VM, Docker's service and socket were stopped and disabled at migration;
+its image and volumes were retained. Starting Docker explicitly is required for
+rollback. The previous service and environment were also saved as
+`/etc/systemd/system/mandelbrot.service.docker-backup` and
+`/etc/mandelbrot.env.docker-backup` (the latter remains root-only).
+
+## Process deployment validation
+
+On 11 December 2026, the public process deployment rendered a 400 x 300 image
+with three workers while its leader was killed and restarted. The kill HTTP
+request completed in 0.048 seconds, a replacement leader was observed after
+3.088 seconds, and restart-to-ready completed in 0.424 seconds. All three
+replicas reached 48 completed tiles, zero failed, with log/commit/applied length
+196. The PNG was 31,043 bytes with SHA-256
+`6b73650830d9f9837f401804b8effb8e91191465fc6f51a91462264d636fee72`.
+These are measurements from one run, not latency guarantees.
+
+Separate Linux integration tests passed for total partition/healing, worker
+reply loss, cancellation, saved-state restart, and pause/resume of the same PIDs.
+An initial test run alongside the old Docker cluster hit a node startup timeout;
+the test passed after stopping that cluster. Do not run two full clusters
+concurrently on this 1 GiB VM.
+
+## Earlier Docker validation on the deployed VM
 
 On 11 December 2026, the B2ats v2 demo rendered all 48 tiles of a 400 x 300
 image, including a leader kill/restart and total partition/healing, in about
@@ -102,7 +151,7 @@ Useful server checks:
 sudo systemctl status mandelbrot
 sudo journalctl -u mandelbrot -n 50
 free -m
-sudo docker stats --no-stream
+ps -eo pid,ppid,rss,pcpu,comm --sort=-rss | head
 ```
 
 After testing, stop the simulation and deallocate the VM to stop compute billing:

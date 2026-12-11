@@ -38,11 +38,11 @@ results and restarts through the same event format.
 First set the shared dashboard login using the PowerShell instructions in
 [Dashboard authentication](docs/AUTH.md). Both launchers require these credentials.
 
-For **one Docker container per coordinator**, see [Docker mode](docs/DOCKER.md).
-Build with `docker build -t mandelbrot-coordinator:local .`, then run
-`python docker_main.py` and open **http://127.0.0.1:8081/**. Workers and the
-dashboard remain local; each coordinator has separate persistent storage.
-The local mode below remains available.
+**Processes are the default**, both locally and on the small Azure VM. Each
+coordinator runs in its own Python process with a separate SQLite database.
+Docker is optional; see [Docker mode](docs/DOCKER.md). The complete Docker Azure
+version, including subsequent fixes, is saved at Git tag
+[`docker-azure-2026-12-11`](https://github.com/Abdulrahmansoliman/Mandelbrot-fractals-render-farm/tree/docker-azure-2026-12-11).
 
 For the public Azure HTTPS deployment, optional SSH access and smaller workload limits, see
 [the Azure deployment guide](docs/AZURE.md).
@@ -64,7 +64,7 @@ job in a separate folder and keeps the previous databases. The page shows live
 processes, message activity, accepted tiles and the final PNG.
 
 I press `Ctrl+C` in the launcher's terminal to stop the whole application.
-**Pause live view** only pauses the display; it does not stop the processes.
+**Pause simulation** suspends coordinators and workers; Resume continues the same processes.
 For the single-coordinator baseline I still change `mode="single"` in `main.py`.
 See [the dashboard guide](docs/DASHBOARD.md) for the controls and code layout.
 
