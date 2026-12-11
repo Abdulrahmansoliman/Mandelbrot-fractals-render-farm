@@ -12,19 +12,31 @@ class RecoveryMonitor:
         self.baseline_completed = 0
         self.job_id = None
         self.unfinished = False
+        self.baseline_ready = False
         self.milestones = {}
 
-    def restored(self, revision, before):
+    def restored(self, revision, before=None):
         with self.lock:
             self.restored_at = time.monotonic()
             self.revision = revision
-            states = [node["state"] for node in before["nodes"] if node["reachable"]]
-            self.baseline_commit = max((state["commit_length"] or 0 for state in states), default=0)
-            preview = before.get("preview")
-            self.job_id = preview["job_id"] if preview else None
-            self.baseline_completed = preview["counts"]["COMPLETED"] if preview else 0
-            self.unfinished = bool(preview and preview["counts"]["PENDING"] + preview["counts"]["RUNNING"])
+            self.baseline_ready = False
+            self.baseline_commit = 0
+            self.baseline_completed = 0
+            self.job_id = None
+            self.unfinished = None
+            if before is not None:
+                self._set_baseline(before["nodes"], before.get("preview"))
             self.milestones = dict.fromkeys(("majority_seconds", "commit_seconds", "tile_seconds", "catch_up_seconds"))
+
+    def _set_baseline(self, nodes, preview):
+        states = [node["state"] for node in nodes if node["reachable"]]
+        if not states:
+            return
+        self.baseline_commit = max(state["commit_length"] or 0 for state in states)
+        self.job_id = preview["job_id"] if preview else None
+        self.baseline_completed = preview["counts"]["COMPLETED"] if preview else 0
+        self.unfinished = bool(preview and preview["counts"]["PENDING"] + preview["counts"]["RUNNING"])
+        self.baseline_ready = True
 
     def _mark(self, key, elapsed, message):
         if self.milestones[key] is None:
@@ -46,6 +58,11 @@ class RecoveryMonitor:
                            for other in alive) >= majority for node in alive)
         tracking = self.restored_at is not None and network["revision"] == self.revision
         elapsed = max(0, time.monotonic() - self.restored_at) if tracking else None
+        if tracking and not self.baseline_ready and sample_started >= self.restored_at:
+            # A pre-restore or unavailable snapshot cannot establish progress.
+            # The first fresh snapshot is a baseline, not a new completion.
+            preview = max(observed.values(), key=lambda state: state["applied_length"] or 0, default=None)
+            self._set_baseline(nodes, preview)
         leaders = sorted(((node_id, state) for node_id, state in observed.items() if state["role"] == "Leader"),
                          key=lambda item: item[1]["term"], reverse=True)
         leader = None
@@ -72,9 +89,9 @@ class RecoveryMonitor:
                            or node["state"]["applied_length"] < target]
             if tracking and sample_started >= self.restored_at:
                 self._mark("majority_seconds", elapsed, f"{node_id} received fresh replication acknowledgements from a majority (including itself).")
-                if target > self.baseline_commit:
+                if self.baseline_ready and target > self.baseline_commit:
                     self._mark("commit_seconds", elapsed, "New log commitment observed.")
-                if state["job_id"] == self.job_id and state["counts"]["COMPLETED"] > self.baseline_completed:
+                if self.baseline_ready and state["job_id"] == self.job_id and state["counts"]["COMPLETED"] > self.baseline_completed:
                     self._mark("tile_seconds", elapsed, "A further tile completion was committed and applied.")
                 if not catching_up:
                     self._mark("catch_up_seconds", elapsed, "All coordinator snapshots reached the leader's observed committed position.")

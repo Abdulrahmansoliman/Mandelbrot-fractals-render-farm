@@ -17,7 +17,7 @@ export class RecoveryView {
       ['recovery-tile', 'tile_seconds'], ['recovery-catch-up', 'catch_up_seconds']]) {
       const value = timing[key];
       byId(id).textContent = value == null
-        ? key === 'tile_seconds' && !timing.unfinished_at_restore ? 'No unfinished job' : 'Not observed yet'
+        ? key === 'tile_seconds' && timing.unfinished_at_restore === false ? 'No unfinished job' : 'Not observed yet'
         : `${value.toFixed(2)} s`;
     }
   }
