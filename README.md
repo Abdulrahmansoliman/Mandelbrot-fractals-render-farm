@@ -1,14 +1,26 @@
-# A Raft Render Farm: Failures, Elections, and Recovery
+# Mandelbrot Render Farm: Raft, Failures, and Recovery
 
 What happens if the leader dies while workers are still doing their jobs? What if it is alive, but the other coordinators cannot reach it? And how do I know that the new leader did not lose work that was already accepted?
 
 These are the questions I am working on in this project. I built a render farm with **three Raft coordinators, independent worker processes, persistent logs, and a live dashboard**. I can kill processes, disconnect nodes, delay messages, and drop requests or replies while a job is running.
 
-The workers calculate pieces of a Mandelbrot image. That gives the system a workload and gives me a way to check the final result. The main experiment is whether the coordinators agree on the work and recover correctly when something fails.
+My goal is to use several workers to build one complete Mandelbrot image, while keeping track of their work through failures. If a worker stops or the leader changes, I want the system to recover and finish the image without losing results that were already committed.
 
 **[Open the live dashboard](https://mandelbrot-soliman.swedencentral.cloudapp.azure.com/)** · [Local setup](#run-it-locally) · [Chaos demo](#run-a-chaos-demo) · [Automated failure tests](#run-the-failure-tests)
 
 The public dashboard requires a shared login. It runs separate processes on one Azure VM, so I can demonstrate process and communication failures there. Losing that VM would stop the whole deployment.
+
+## What are we building together?
+
+A Mandelbrot image comes from repeating a mathematical calculation for each pixel. You may have seen its black shape surrounded by colorful patterns. Each pixel can be calculated separately, so several workers can share the work.
+
+I split the image into small rectangles called **tiles**. A worker calculates the pixels in its tile and sends the result back. The accepted tiles are then placed in their correct positions until they form the complete image. For example, an 800 × 600 image with 100 × 100 tiles gives me 48 tasks to distribute.
+
+![Example Mandelbrot image with a black shape surrounded by colorful patterns](docs/images/mandelbrot-example.png)
+
+*An example Mandelbrot render. During a simulation, the dashboard builds the image tile by tile from the workers' accepted results.*
+
+It is like building a puzzle together: the workers make the pieces, and the coordinators keep the shared task list. I want to see both the image coming together and what happens to that task list when someone stops working or loses contact. The final image lets me check whether all the pieces made it back; the logs and failure tests help me check how the system got there.
 
 ## What is actually running?
 
@@ -199,3 +211,4 @@ Changing the image size, tile size, and iteration limit lets me vary the workloa
 - Result checks validate the assignment, dimensions, and allowed values. They do not prove an untrusted worker calculated the pixels honestly. Raft coordinators are assumed to follow the protocol.
 
 More details: [dashboard](docs/DASHBOARD.md), [network failures and recovery](docs/NETWORK_FAILURES.md), [chaos plans](docs/CHAOS_PLAN.md), [DLQ retries](docs/DLQ_RETRIES.md), [statistics](docs/STATISTICS.md), [events](docs/EVENTS.md), [Azure deployment](docs/AZURE.md), and [optional Docker runtime](docs/DOCKER.md).
+
