@@ -1,236 +1,201 @@
-# Mandelbrot Fractals Render Farm
+# A Raft Render Farm: Failures, Elections, and Recovery
 
-## What am I doing?
+What happens if the leader dies while workers are still doing their jobs? What if it is alive, but the other coordinators cannot reach it? And how do I know that the new leader did not lose work that was already accepted?
 
-I am building a system that uses several worker processes to draw one
-Mandelbrot image. I split the image into small rectangles called **tiles**.
-Each worker calculates some tiles, then I put the results together into one image.
+These are the questions I am working on in this project. I built a render farm with **three Raft coordinators, independent worker processes, persistent logs, and a live dashboard**. I can kill processes, disconnect nodes, delay messages, and drop requests or replies while a job is running.
 
-The main goal is to learn how to share work between workers and recover when
-something fails. For example, if one worker stops halfway through, another
-worker should finish its missing tiles. I should not need to start the whole
-image again.
+The workers calculate pieces of a Mandelbrot image. That gives the system a workload and gives me a way to check the final result. The main experiment is whether the coordinators agree on the work and recover correctly when something fails.
 
-The project now has networked workers, three coordinators using Raft, saved
-state in SQLite, and a dashboard. I can stop processes or interrupt their
-communication while the image is being drawn and see what happens.
+**[Open the live dashboard](https://mandelbrot-soliman.swedencentral.cloudapp.azure.com/)** · [Local setup](#run-it-locally) · [Chaos demo](#run-a-chaos-demo) · [Automated failure tests](#run-the-failure-tests)
 
-[Open the deployed dashboard](https://mandelbrot-soliman.swedencentral.cloudapp.azure.com/)
-(shared login required).
+The public dashboard requires a shared login. It runs separate processes on one Azure VM, so I can demonstrate process and communication failures there. Losing that VM would stop the whole deployment.
 
-## What is a Mandelbrot image?
+## What is actually running?
 
-For each pixel, I choose a complex number `c` based on its position. I start
-with `z = 0` and repeat this equation:
-
-```text
-z = z*z + c
+```mermaid
+flowchart TB
+    D[Dashboard: inspect state and inject failures]
+    subgraph Coordinators[Three separate coordinator processes]
+        L[Leader: proposes task decisions]
+        F1[Follower 1: own log and queue]
+        F2[Follower 2: own log and queue]
+        L <-->|Raft messages| F1
+        L <-->|Raft messages| F2
+        F1 <-->|Election messages| F2
+    end
+    W[Worker processes: request tiles and submit results]
+    W <-->|HTTP requests and retries| L
+    D -.->|Observe and control| Coordinators
+    D -.->|Observe and control| W
 ```
 
-If `abs(z)` becomes greater than `2`, I stop and use the number of iterations
-to choose a color. If it does not escape within my iteration limit, I color
-that pixel black. This gives me a picture like this:
+Each coordinator has **its own SQLite log and its own task queue**. They communicate over HTTP. The leader records decisions such as creating a job, assigning a tile, accepting a result, and expiring an assignment. The followers replicate those decisions and apply the committed ones to their own queues.
 
-![Example Mandelbrot image with a black shape and colored edges](docs/images/mandelbrot-example.png)
+Workers know the coordinator addresses and retry when a coordinator is unavailable or leadership changes. They calculate tiles; coordinators manage the task history. The dashboard observes these processes and sends failure controls. It does not choose the leader or repair the log for Raft.
 
-*This is a reference render. The dashboard builds its image from the results
-returned by the workers.*
+## How I can cause a failure and manage it
 
-Mandelbrot works well for this project because each pixel can be calculated
-independently. Workers can calculate different parts of the same image without
-waiting for each other's results. Larger images and higher iteration limits
-give them more work to share.
+I start a simulation, then use the failure controls and process cards. This is what I expect to see:
 
-## What does the user choose?
+| Failure I introduce | What should happen | How I recover and check it |
+| --- | --- | --- |
+| **Kill a worker** while it owns a tile | Its assignment stays recorded. After its deadline, the leader can commit an expiration and assign a new attempt. Other workers can continue. | Restart the worker if needed. Inspect the tile's worker and attempt number; check that it eventually completes. |
+| **Kill leader** | Assignments and result confirmations may pause during the election. The other two coordinators can elect a replacement. | Restart the stopped coordinator. Watch it catch up without removing previously committed completions. |
+| **Isolate leader** | The old leader stays alive but cannot commit alone. The connected pair can elect a replacement and continue. | Press **Restore network**. Watch the old leader learn the newer term and catch up. |
+| **Total partition** | All three processes remain alive, but none has a majority. New assignments and completions cannot be confirmed. | Press **Restore network**. Check majority contact, new commits, useful work, and replica catch-up separately. |
+| **Delay or drop requests** on a selected connection | Requests take longer or do not reach their destination. Retries and elections may follow, depending on which connection is affected. | Remove that rule or restore the network. Inspect the recorded messages and whether accepted work resumes. |
+| **Drop replies** after a request is processed | The worker may not know that its result was already accepted, so it submits it again. | Restore replies. An identical completion for the same accepted attempt should succeed without completing the tile twice. |
+| A tile exhausts its attempts | It becomes **FAILED**, in the dead-letter queue (DLQ), instead of retrying forever. | Fix the fault, restart stopped workers, then open a coordinator's **Local task state → Failed (DLQ) → Retry task**. |
 
-The user chooses the image size, the area to draw, the iteration limit, and
-how many workers to run. Here is an example of the image settings:
+**Restore network does not restart killed processes.** I restart those separately. Likewise, retrying a failed tile does not repair its connection. The default task limit is three attempts; a manual retry grants another batch while keeping attempt numbers increasing. A late result from an old attempt cannot complete a newer assignment.
 
-```json
-{
-  "width": 800,
-  "height": 600,
-  "real_min": -2.0,
-  "real_max": 1.0,
-  "imag_min": -1.125,
-  "imag_max": 1.125,
-  "max_iterations": 100,
-  "tile_size": 100
-}
-```
+Network failures are injected around the actual HTTP messages in the application. They do not change the operating system firewall. Monitoring stays connected, which lets me inspect a node even when it cannot talk to its peers.
 
-| Input | What it means |
+## Run a chaos demo
+
+For a visible demonstration, I choose **Slow demo**, three workers, and enough tiles to keep the job active. An 800 × 600 image with 50 × 50 tiles gives 192 tasks. Slow mode adds real process delays and longer election timeouts; I use **Normal** for performance measurements.
+
+Before starting, I open **Simulation settings → Plan chaos**, replace the example with the following actions, and press **Save plan**, then **Start new simulation**.
+
+| Seconds after job startup | Scheduled action | What I watch |
+| --- | --- | --- |
+| 5 | Kill `worker_1` | Its assigned tile remains recorded while other workers continue. |
+| 15 | Restart `worker_1` | A new worker process starts; unfinished assignments still follow their deadlines. |
+| 25 | Configure `worker_2` ↔ all coordinators: 250 ms delay, 30% request loss, 30% response loss | Delayed messages, uncertain replies, and worker retries. |
+| 40 | Restore network | Delay and loss rules clear. |
+| 50 | Kill the current leader | Leadership changes and accepted work resumes. |
+| 75 | Restart the leader killed by this plan | The plan remembers which coordinator it killed; that node catches up. |
+| 90 | Partition all coordinators | Commit positions stop advancing without a majority. |
+| 115 | Restore network | Majority contact returns, then new commits, completed tiles, and replica catch-up. |
+
+This is a demo plan to run, not a claim that every run has identical timing. Loss is sampled per message. Actions execute one at a time, so a slow restart can delay the next action. The clock starts after cluster startup and job creation commits; slow mode does not multiply the scheduled seconds.
+
+I check **Scheduled chaos** for actual execution times and failed or skipped actions. A completed action only means the fault control ran; it does not prove the system recovered. If the image finishes too early, I increase the number of tiles and start a new simulation. **Cancel pending actions** leaves existing faults in place, so I still need to restore connections and restart stopped processes.
+
+The [chaos planner guide](docs/CHAOS_PLAN.md) explains the scheduler and available actions. For individual experiments, I can use the same controls manually.
+
+## What should I look at during the demo?
+
+| Dashboard view | What it tells me |
 | --- | --- |
-| `width`, `height` | I want an image that is 800 pixels wide and 600 pixels high. |
-| `real_min`, `real_max` | The left and right edges of the area I want to draw. |
-| `imag_min`, `imag_max` | The bottom and top edges. Changing these bounds lets me zoom in. |
-| `max_iterations` | I repeat the equation at most 100 times for each pixel. A higher limit takes more work. |
-| `tile_size` | I split the image into tiles of up to 100 x 100 pixels. |
+| **Coordinator cards** | Each node's role, election term, log length, committed length, and applied length. |
+| **Local task state** | What that particular coordinator knows about pending, running, completed, and failed tiles. I can compare replicas. |
+| **Message arrows and recent messages** | Votes, replication, worker requests, and recorded failures. An arrow is activity evidence, not proof of commitment. |
+| **Recovery panel** | After restoration: time to majority contact, a new commit, the next completed tile, and replica catch-up. |
+| **Graphs** | Accepted work over time, with failure and recovery events. A flat section means no newly recorded accepted results; workers may still be calculating or retrying. |
+| **View summary / Simulation history** | The sequence of elections, crashes, partitions, retries, and recovery, including after the live animation disappears. |
 
-These settings give **48 tiles**: eight across and six down. If the image size
-does not divide evenly, the tiles at the edges are smaller. The deployed demo
-has lower image limits because it runs on a small VM.
+For example, `Log = 12`, `Commit = 10`, and `Applied = 8` means the node has saved 12 entries, knows the first 10 are committed, and has processed only the first 8 in its queue. Entries 9 and 10 still need applying. Entries 11 and 12 are not yet safe to apply.
 
-## How does a tile become part of the image?
+The committed entries form a **prefix**: the agreed beginning of the log. An uncommitted **suffix** is the part after that beginning, which may be replaced during recovery. It is like a shared task notebook: a replacement leader must keep the agreed pages, but may need to correct unfinished notes at the end.
 
-1. **Create the job.** The coordinator checks the settings. In Raft mode, job
-   creation is committed before the coordinators create their local tasks.
-2. **Split the image.** Each tile gets an ID and pixel bounds. It starts as
-   `PENDING`, which means no worker is currently assigned to it.
-3. **Assign a tile.** A worker asks for work. The leader chooses a pending tile
-   and records an assignment through Raft. Once that assignment is committed,
-   it becomes `RUNNING` and the leader sends it to the worker.
-4. **Calculate the pixels.** The worker uses the job settings and the tile's
-   position in the full image. It returns a grid of iteration counts.
-5. **Accept the result.** The leader checks the worker, attempt, and result.
-   It replicates and commits the completion before confirming success to the
-   worker. The task becomes `COMPLETED`.
-6. **Build the image.** The assembler converts accepted counts into colors and
-   places each tile in its correct position. The dashboard shows progress tile
-   by tile, and the complete image can be downloaded as a PNG.
+A follower can temporarily show an older queue. Two disconnected nodes can even both report **Leader** in different terms. These are local observations; a leader badge does not prove that a node can reach a majority. **Pause live view** pauses the display only.
 
-For example, the first tile from the settings above is:
+## Why the system stops without a majority: CP
 
-```json
-{
-  "task_id": 0,
-  "row_start": 0,
-  "row_end": 100,
-  "col_start": 0,
-  "col_end": 100
-}
+For authoritative task operations, I chose **consistency during a partition over always accepting requests**. This is the CP choice in CAP. With three coordinators, a majority is two.
+
+If the network splits into two coordinators and one, the connected pair can elect a leader and commit work. The isolated coordinator cannot confirm new assignments or completions. If every coordinator is isolated, new commits stop until communication is restored.
+
+Why accept that pause? Imagine two leaders independently giving the same tile to different workers and both saying that their decisions are final. I would then need to reconcile conflicting task histories. Requiring a majority prevents each isolated side from making its own confirmed decisions.
+
+A worker receives an assignment or a successful completion reply only after the decision is committed and applied. Before using its queue for these operations, the leader also commits a `SYNC_QUEUE` entry and applies the history through it. Followers can still display older committed state in the dashboard; those observation views are not authoritative reads.
+
+During an outage, workers may continue calculating existing assignments and retain results in memory for retries. Already received pixels can remain visible. That does not mean new results are being confirmed without a majority. Recovery also needs a reachable majority and sufficiently stable communication; it cannot succeed under every possible sequence of failures.
+
+## Run the failure tests
+
+After [local setup](#run-it-locally), run these from the project root. They create their own temporary clusters and storage; they do not inject faults into the public demo.
+
+```powershell
+# Scheduled leader crash/restart, dropped worker replies, partition, and restoration
+.\.venv\Scripts\python.exe -m Tests.test_chaos_http
+
+# No new commits during a total partition; recovery and final pixel checks
+.\.venv\Scripts\python.exe -m Tests.test_total_partition
+
+# Isolated leader refuses work; the connected majority continues
+.\.venv\Scripts\python.exe -m Tests.test_network_partition
 ```
 
-This means rows 0-99 and columns 0-99: the top-left 100 x 100 pixels.
-The end values are excluded, so neighboring tiles do not overlap. The worker
-also needs the shared job settings; the tile only describes its part of the image.
+On macOS or Linux, replace `.\.venv\Scripts\python.exe` with `.venv/bin/python`.
 
-## Why three coordinators and Raft?
+These tests check different things:
 
-With only one coordinator, workers depend on that process to receive tasks and
-submit results. If it crashes, there is no replacement ready to take over.
+- [Scheduled chaos](Tests/test_chaos_http.py) starts three real coordinators, executes the fault plan, checks all 16 tiles complete, and checks that the image can be downloaded. It also checks cancellation and that restarting a saved simulation does not replay its plan. Its automated plan drops replies; the longer dashboard plan above also adds delay and request loss.
+- [Total partition](Tests/test_total_partition.py) partitions an unfinished job and checks that commit positions do not advance, assignments are refused, and a worker gets no false success reply. After healing, it compares the saved committed logs, checks duplicate completion handling, and compares the recovered image's pixels against a local render.
+- [Leader isolation](Tests/test_network_partition.py) keeps the coordinator processes alive while isolating the leader. It checks minority refusal, majority progress, preservation of committed history, and catch-up after healing.
 
-In Raft mode, one of the three coordinators is the **leader**. The other two
-are **followers**. The leader handles changes, but those changes must be
-replicated and committed before it confirms them to a worker.
+For a measured comparison, I stop the live simulation and open **Statistics & comparison**. It runs the single-coordinator baseline and Raft with matching workloads for applicable scenarios. I can inspect recovery, missing results, and lost committed entries, then export JSON. Coordinator partition scenarios apply only to Raft. See the [measurement definitions](docs/STATISTICS.md).
 
-Each coordinator has its own log in SQLite and its own task queue in memory.
-There is no separate queue server. The log stores commands such as creating a
-job, assigning a task, accepting a result, and expiring an assignment.
+### A recorded deployment run
 
-**Saving, committing, and applying are different steps:**
+In the December 11, 2026 process-deployment test, the leader was killed and restarted while three workers rendered a 400 × 300 image. A replacement leader was observed after **3.088 seconds**. All three coordinators finished with **48 completed tiles, zero failed tiles**, and log, committed, and applied lengths of **196**. The final PNG was produced. This is one measured run, not a recovery-time guarantee; the [deployment notes](docs/AZURE.md#process-deployment-validation) record its details.
 
-- **Save:** write the entry to the local log. This alone does not mean the
-  cluster has agreed to keep it.
-- **Commit:** Raft establishes that the entry is part of the agreed history.
-  A new entry from the current leader's term needs a majority: two of the three
-  coordinators, including the leader itself.
-- **Apply:** execute that committed command on the local queue. For example,
-  an assignment changes a task from `PENDING` to `RUNNING`.
+## Run it locally
 
-Followers apply the same commands when they learn which entries are committed.
-Their queues may briefly lag behind, but applying the same history gives them
-the same task state. After a restart, a coordinator rebuilds its queue from its
-committed log instead of starting with an empty job.
+Use Python 3.14 or newer and Git. The default launcher starts separate processes; Docker is optional. There is no frontend build step.
 
-## What happens when something fails?
+```bash
+git clone https://github.com/Abdulrahmansoliman/Mandelbrot-fractals-render-farm.git
+cd Mandelbrot-fractals-render-farm
+```
 
-### A worker stops
+### Windows — PowerShell
 
-Its task does not disappear. The assignment has a deadline. When it expires,
-the leader proposes an expiration through Raft. Once committed, the task can
-be assigned again with a new attempt number.
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
-If the old worker returns later, its obsolete attempt cannot overwrite the
-new assignment. If a task exhausts its allowed attempts, it becomes `FAILED`.
-That failed-task list serves as the **dead-letter queue**. I can inspect it
-and request a retry from the dashboard; in Raft mode, that retry is committed too.
+$dashboardLogin = Get-Credential -Message "Choose the dashboard username and password"
+$env:FARM_AUTH_USERNAME = $dashboardLogin.UserName
+$env:FARM_AUTH_PASSWORD = $dashboardLogin.GetNetworkCredential().Password
 
-### The leader stops
+.\.venv\Scripts\python.exe main.py
+```
 
-The remaining coordinators can elect a new leader. Workers try coordinators
-again while leadership changes. When the old leader restarts, it catches up
-with the current leader's log.
+### macOS or Linux — Bash
 
-Committed work survives this leader failure. An entry that was only written
-locally and never committed may be replaced. That is why the leader waits for
-commitment before reporting success.
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
 
-### The result was accepted, but the reply was lost
+read -r -p "Dashboard username: " FARM_AUTH_USERNAME
+read -r -s -p "Dashboard password: " FARM_AUTH_PASSWORD
+printf '\n'
+export FARM_AUTH_USERNAME FARM_AUTH_PASSWORD
 
-The worker cannot tell whether its result was accepted, so it sends it again.
-An identical completion for the same accepted attempt returns success again
-without completing the task twice. A conflicting result is rejected.
+.venv/bin/python main.py
+```
 
-This is **idempotency**: repeating the request has the same effect on task
-state. It does not mean the network delivers every message exactly once, or
-that a tile can never be calculated twice.
+Use ASCII credentials with no colon in the username. Open **[localhost:8080](http://127.0.0.1:8080/)** and sign in using the credentials you just chose. They last for this terminal session. See [authentication](docs/AUTH.md).
 
-### The network is partitioned
+Choose **Start new simulation** for a fresh job, or **Restart saved simulation** to recover the previous job from its databases. **Stop simulation** stops the children and leaves the dashboard open; **Ctrl+C** stops the launcher. If port 8080 is occupied, stop the earlier launcher first. API documentation is at [localhost:8080/docs](http://127.0.0.1:8080/docs).
 
-If one coordinator is isolated, the two connected coordinators can continue.
-The isolated coordinator cannot commit new work on its own, even if it still
-believes it is the leader.
+## Why Mandelbrot?
 
-If all three are isolated, new commits stop. Raft cannot repair the network.
-After communication is restored, the nodes can establish leadership, catch up,
-and continue the work.
+Each pixel can be calculated independently, so I can divide the image into rectangular tiles. For a pixel's complex coordinate `c`, a worker starts with `z = 0` and repeats `z = z*z + c`. If `abs(z)` exceeds 2, its iteration count determines the color; pixels that do not escape within the limit are black.
 
-## What can I see and change in the dashboard?
+Changing the image size, tile size, and iteration limit lets me vary the workload. More workers let me test concurrent assignments and retries. Local mode supports 1–16 workers; the small public VM has lower limits. Scaling the workload is useful for keeping failures visible, but adding workers on one machine does not demonstrate recovery from losing that machine.
 
-I can watch the coordinators, workers, message activity, and image progress
-next to each other. Each coordinator shows its role, log and commit lengths,
-and local task counts.
+## Where the distributed systems code lives
 
-During a run, I can kill or restart a worker or coordinator, isolate the leader,
-block a selected link, or create a total partition. I can also add delays,
-drop requests or replies, and disconnect workers from coordinators. These
-network faults are simulated in the communication code while processes stay alive.
+| Location | Responsibility |
+| --- | --- |
+| [protocols/Raft](protocols/Raft) | Elections, voting, log replication, commitment, and SQLite persistence. |
+| [protocols/raft_coordinator.py](protocols/raft_coordinator.py) | Applying Raft commands to the task queue and confirming worker operations. |
+| [task](task) and [worker](worker) | Assignments, deadlines, attempt checks, result submissions, and retries. |
+| [network](network) | Injecting message delays, loss, and disconnections. |
+| [cluster](cluster) | Starting, killing, and restarting processes; scheduling chaos. |
+| [dashboard](dashboard) and [events](events) | Local state, message activity, recovery observations, and saved history. |
+| [statistics_lab](statistics_lab) | Failure comparisons, result/log audits, and progress graphs. |
 
-Actions can be scheduled before the run or triggered manually. Slow demo mode
-makes the activity easier to follow. Pause suspends the actual simulation
-processes, not just the display.
+## Current limits
 
-The history records detailed events. The summary focuses on major changes,
-and the graphs show rendering progress and recovery. There is also a comparison
-runner for the single-coordinator and Raft versions using the same workload.
-The single-coordinator version has no replicated backup and loses its in-memory
-queue when that coordinator restarts.
+- The public deployment is one VM. Remote deployment would also need event forwarding and fault-rule distribution; the current dashboard uses local event files and shared rule files.
+- Tile results are stored in the replicated log. Large jobs grow that log; compaction is not implemented.
+- Each simulation has one job. Assignment deadlines are not renewed, so a healthy but slow worker can time out.
+- A worker holds an unacknowledged result in memory. If it crashes, another attempt may have to calculate that tile again. Duplicate submissions are handled safely, but computation is not guaranteed to happen exactly once.
+- Result checks validate the assignment, dimensions, and allowed values. They do not prove an untrusted worker calculated the pixels honestly. Raft coordinators are assumed to follow the protocol.
 
-## What have I tested?
-
-The tests cover the renderer and tile boundaries, task assignments and retries,
-duplicate completions, SQLite recovery, Raft elections and replication, and
-image assembly. Integration tests also run real processes, interrupt them,
-and check whether rendering and recovery complete.
-
-The tests are in [Tests](Tests). They include cases where a completion reply is
-lost, a leader crashes, a restarted coordinator catches up, and a partition
-is healed. Passing these tests checks those scenarios; it does not prove that
-every possible failure sequence is handled.
-
-## What are the limits?
-
-The deployed version runs separate processes on **one Azure VM**. This lets me
-demonstrate process failures and recovery, but losing that VM would stop all
-three coordinators. It is not a deployment across three independent machines.
-
-Tile results are stored in the replicated log. That makes it possible to
-recover the image, but large images make the log expensive. Log compaction is
-not implemented, and the deployed VM has only 1 GB of RAM.
-
-Splitting the image and assembling results resembles a map/reduce workflow,
-but this is not a general MapReduce implementation.
-
-I also tried separate Docker containers for the coordinators. The deployed
-version now uses processes after slow control operations on the small VM.
-The [Docker version](https://github.com/Abdulrahmansoliman/Mandelbrot-fractals-render-farm/tree/docker-azure-2026-12-11)
-is preserved, and Docker remains an optional runtime.
-
-## More details
-
-- [Dashboard controls](docs/DASHBOARD.md), [network failures](docs/NETWORK_FAILURES.md), and [scheduled chaos](docs/CHAOS_PLAN.md).
-- [Statistics and comparisons](docs/STATISTICS.md) and [event recording](docs/EVENTS.md).
-- [Azure deployment](docs/AZURE.md) and [optional Docker mode](docs/DOCKER.md).
-- [Early architecture diagrams](docs/diagrams). These show the original design;
-  some details, such as lease renewal, were planned but are not implemented.
+More details: [dashboard](docs/DASHBOARD.md), [network failures and recovery](docs/NETWORK_FAILURES.md), [chaos plans](docs/CHAOS_PLAN.md), [DLQ retries](docs/DLQ_RETRIES.md), [statistics](docs/STATISTICS.md), [events](docs/EVENTS.md), [Azure deployment](docs/AZURE.md), and [optional Docker runtime](docs/DOCKER.md).
