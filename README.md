@@ -35,6 +35,15 @@ results and restarts through the same event format.
 
 ## How do I run it?
 
+First set the shared dashboard login using the PowerShell instructions in
+[Dashboard authentication](docs/AUTH.md). Both launchers require these credentials.
+
+For **one Docker container per coordinator**, see [Docker mode](docs/DOCKER.md).
+Build with `docker build -t mandelbrot-coordinator:local .`, then run
+`python docker_main.py` and open **http://127.0.0.1:8081/**. Workers and the
+dashboard remain local; each coordinator has separate persistent storage.
+The local mode below remains available.
+
 From the project folder, with my virtual environment activated, I run:
 
 ```powershell
