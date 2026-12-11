@@ -81,6 +81,11 @@ def test_simulation():
             assert response.json()["phase"] == "stopped"
             assert all(not process.is_alive() for process in first.node_processes.values())
             assert all(not process.is_alive() for process in first.worker_manager.workers.values())
+            recorded = client.get(f"{url}/dashboard/summary/{first_simulation_id}", timeout=10).json()
+            assert recorded["benchmarks"] == [], "A normal simulation must not need a comparison"
+            assert recorded["timeline"]["accepted_completions"] == 6, recorded
+            assert recorded["timeline"]["samples"]
+            assert any(marker["kind"] == "leader" for marker in recorded["timeline"]["markers"])
             assert client.get(url, timeout=3).status_code == 200
             assert len(list(first_directory.glob("*.sqlite"))) == 3
 
