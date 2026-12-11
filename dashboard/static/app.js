@@ -1,6 +1,6 @@
 import {setupWorkspace, showWorkspaceNotice} from './workspace.js?v=workspace-25';
 import {byId, getJSON, post, request} from './api.js';
-import {ClusterView} from './cluster.js?v=workspace-25';
+import {ClusterView} from './cluster.js?v=idempotency-26';
 import {Timeline} from './timeline.js';
 import {TilePreview} from './preview.js?v=message-lanes-5';
 import {SimulationControls} from './simulation.js?v=workspace-25';
@@ -14,7 +14,7 @@ import {SimulationCharts} from './simulation_charts.js?v=simple-graphs-22';
 setupWorkspace();
 const timeline = new Timeline();
 const election = new ElectionTrail();
-const cluster = new ClusterView(id => timeline.selectActor(id), retryFailedTask);
+const cluster = new ClusterView(id => timeline.selectActor(id), retryFailedTask, resendCompletion);
 const preview = new TilePreview(id => timeline.selectTask(id));
 let state = null;
 let cursor = 0;
@@ -106,6 +106,21 @@ function adoptRun(nextRunId) {
     preview.reset();
   }
   runId = nextRunId;
+}
+
+async function resendCompletion(operation) {
+  if (simulation.isChanging || simulation.info?.phase !== 'running'
+      || simulation.info.run_id !== operation.run_id) {
+    throw new Error('The simulation changed or is not running.');
+  }
+  const result = await post(`/dashboard/tasks/${operation.task_id}/resend-completion`, {
+    run_id: operation.run_id, job_id: operation.job_id, attempt: operation.attempt,
+  });
+  if (simulation.info?.run_id !== operation.run_id) return '';
+  if (!result.accepted || result.status !== 'already_completed' || !result.task_unchanged) {
+    throw new Error('Duplicate handling was not confirmed. Check the task and event history.');
+  }
+  return `Task ${operation.task_id}: duplicate recognized. Result and task state unchanged; no second completion was applied.`;
 }
 
 async function retryFailedTask(operation) {

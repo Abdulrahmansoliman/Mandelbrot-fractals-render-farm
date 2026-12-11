@@ -2,10 +2,10 @@ import {byId, escapeHTML} from './api.js';
 import {raftTrafficPath, workerTrafficPath} from './traffic.js?v=curved-messages-6';
 import {TrafficEffects} from './traffic_effects.js?v=demo-pace-8';
 import {mergeTrafficEvent, trafficOutcome} from './traffic_events.js?v=network-faults-10';
-import {LocalTaskView, taskCounts} from './local_tasks.js?v=dlq-retry-17';
+import {LocalTaskView, taskCounts} from './local_tasks.js?v=idempotency-26';
 
 export class ClusterView {
-  constructor(onSelect, onRetry = null) {
+  constructor(onSelect, onRetry = null, onResend = null) {
     this.onSelect = onSelect;
     this.cards = new Map();
     this.messages = new Map();
@@ -13,7 +13,7 @@ export class ClusterView {
     this.trafficPaused = false;
     this.state = null;
     this.selected = null;
-    this.localTasks = new LocalTaskView(onRetry);
+    this.localTasks = new LocalTaskView(onRetry, onResend);
     byId('inspector-close').addEventListener('click', () => this.closeInspector());
     byId('inspector').addEventListener('cancel', event => {
       event.preventDefault();

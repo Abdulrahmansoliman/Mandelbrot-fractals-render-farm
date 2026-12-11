@@ -2,7 +2,7 @@ import asyncio
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from protocols.Raft.node import RaftNode
 from protocols.raft_coordinator import RaftCoordinator
@@ -34,6 +34,7 @@ async def test_completion_commit_and_replay():
         path = Path(directory) / "node.sqlite"
         coordinator = await make_queue(path, count=3, max_attempts=2)
         node = coordinator.raft_node
+        node.replicate_to_followers = AsyncMock()
         completion = asyncio.create_task(coordinator.complete_task(0, "worker_1", PIXELS, 1))
         try:
             await wait_for_log(node, 4)
@@ -142,6 +143,7 @@ async def test_expiration_waits_for_commit():
     with TemporaryDirectory() as directory:
         coordinator = await make_queue(Path(directory) / "node.sqlite", count=3)
         node = coordinator.raft_node
+        node.replicate_to_followers = AsyncMock()
         deadline = coordinator.queue.tasks[0]["deadline"]
         with patch("protocols.raft_coordinator.time.time", return_value=deadline + 1):
             expiration = asyncio.create_task(coordinator.expire_tasks())

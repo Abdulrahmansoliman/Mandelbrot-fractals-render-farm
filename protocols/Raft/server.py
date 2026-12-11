@@ -20,7 +20,7 @@ from protocols.Raft.message import (
 from protocols.Raft.node import RaftNode
 from protocols.raft_coordinator import QUEUE_COMMANDS, RaftCoordinator
 from task.errors import InvalidResultError, TaskNotFoundError, TaskRetryConflictError
-from task.requests import FailedTaskRetry
+from task.requests import CompletionResend, FailedTaskRetry
 from network.client import NetworkFault
 from network.faults import FaultController
 
@@ -211,6 +211,19 @@ def create_app(node_id, database_path, nodes, election_timeout=(3, 5), commit_ti
                 "leader_id": node.current_leader,
                 "leader_url": nodes.get(node.current_leader),
             }) from error
+
+    @app.post("/tasks/{task_id}/resend-completion")
+    async def resend_completion(request: CompletionResend, task_id: int = Path(ge=0)):
+        node = app.state.node
+        try:
+            return await app.state.coordinator.resend_completion(task_id, request.job_id, request.attempt)
+        except TaskNotFoundError as error:
+            raise HTTPException(404, str(error)) from error
+        except TaskRetryConflictError as error:
+            raise HTTPException(409, str(error)) from error
+        except (ValueError, RuntimeError, TimeoutError) as error:
+            raise HTTPException(503, {"message": str(error), "leader_id": node.current_leader,
+                                      "leader_url": nodes.get(node.current_leader)}) from error
 
     @app.post("/tasks/{task_id}/retry")
     async def retry_failed_task(request: FailedTaskRetry, task_id: int = Path(ge=0)):

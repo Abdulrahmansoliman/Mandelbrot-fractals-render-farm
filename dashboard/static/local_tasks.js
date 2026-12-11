@@ -8,8 +8,9 @@ export function taskCounts(local) {
 }
 
 export class LocalTaskView {
-  constructor(onRetry = null) {
+  constructor(onRetry = null, onResend = null) {
     this.onRetry = onRetry;
+    this.onResend = onResend;
     this.busy = null;
     this.state = null;
     this.node = null;
@@ -18,6 +19,8 @@ export class LocalTaskView {
     byId('local-tasks-body').addEventListener('click', event => {
       const button = event.target.closest('button[data-retry-task]');
       if (button && !button.disabled) this.retry(Number(button.dataset.retryTask));
+      const resend = event.target.closest('button[data-resend-task]');
+      if (resend && !resend.disabled) this.resend(Number(resend.dataset.resendTask));
     });
     byId('local-task-status').addEventListener('change', () => {
       this.page = 0;
@@ -46,22 +49,36 @@ export class LocalTaskView {
   }
 
   canRetry() {
-    return this.onRetry && !this.busy && this.state?.simulation_phase === 'running'
+    return this.onRetry && this.canAct();
+  }
+
+  canResend() {
+    return this.onResend && this.state?.mode === 'raft' && this.canAct();
+  }
+
+  canAct() {
+    return !this.busy && this.state?.simulation_phase === 'running'
       && !this.state.controls_disabled && this.state.leader_id && this.node?.state?.job_id;
   }
 
-  async retry(taskId) {
+  retry(taskId) { return this.perform(taskId, false); }
+
+  resend(taskId) { return this.perform(taskId, true); }
+
+  async perform(taskId, resend) {
     const task = this.node?.state?.tasks.find(item => item.task_id === taskId);
-    if (!this.canRetry() || task?.status !== 'FAILED') return;
+    if (resend ? !this.canResend() || task?.status !== 'COMPLETED' || !task.completed_by
+      : !this.canRetry() || task?.status !== 'FAILED') return;
     const operation = {run_id: this.state.run_id, job_id: this.node.state.job_id,
       task_id: taskId, attempt: task.attempt, node_id: this.node.node_id};
     this.busy = operation;
     const feedback = byId('local-task-feedback');
     feedback.classList.toggle('error', false);
-    feedback.textContent = `Requesting retry of task ${taskId}. Waiting for acceptance…`;
+    feedback.textContent = resend ? `Resending task ${taskId}'s saved completion. Checking the response…`
+      : `Requesting retry of task ${taskId}. Waiting for acceptance…`;
     this.render();
     try {
-      const message = await this.onRetry(operation);
+      const message = await (resend ? this.onResend : this.onRetry)(operation);
       if (this.sameView(operation)) feedback.textContent = message;
     } catch (error) {
       if (this.sameView(operation)) {
@@ -112,7 +129,10 @@ export class LocalTaskView {
       <td>${escapeHTML(task.worker_id || task.completed_by || '—')}</td>
       <td>${escapeHTML(task.attempt)}${task.attempt_limit ? ` / ${escapeHTML(task.attempt_limit)}` : ''}</td>
       <td>${task.status === 'FAILED' ? `<button data-retry-task="${escapeHTML(task.task_id)}"
-        aria-label="Retry failed task ${escapeHTML(task.task_id)}" ${this.canRetry() ? '' : 'disabled'}>${this.busy?.task_id === task.task_id ? 'Waiting…' : 'Retry task'}</button>` : '—'}</td></tr>`).join('')
+        aria-label="Retry failed task ${escapeHTML(task.task_id)}" ${this.canRetry() ? '' : 'disabled'}>${this.busy?.task_id === task.task_id ? 'Waiting…' : 'Retry task'}</button>`
+        : task.status === 'COMPLETED' && task.completed_by && this.state?.mode === 'raft' && this.onResend
+          ? `<button data-resend-task="${escapeHTML(task.task_id)}" aria-label="Resend completion for task ${escapeHTML(task.task_id)}"
+              ${this.canResend() ? '' : 'disabled'}>${this.busy?.task_id === task.task_id ? 'Checking…' : 'Resend completion'}</button>` : '—'}</td></tr>`).join('')
       || `<tr><td colspan="5" class="empty">${empty}</td></tr>`;
     const body = byId('local-tasks-body');
     if (body.innerHTML !== markup) body.innerHTML = markup;

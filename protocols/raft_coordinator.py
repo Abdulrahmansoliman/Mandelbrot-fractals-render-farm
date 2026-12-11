@@ -279,6 +279,18 @@ class RaftCoordinator:
                 return {"accepted": True, "status": "completed"}
             return {"accepted": False, "reason": "stale_assignment"}
 
+    async def resend_completion(self, task_id, job_id, attempt):
+        if job_id != self.job_id:
+            raise TaskRetryConflictError("The job changed; refresh before resending a completion")
+        record = self.queue.tasks.get(task_id)
+        if record is None:
+            raise TaskNotFoundError("Task not found")
+        if record["status"] != "COMPLETED" or record["attempts"] != attempt or not record.get("completed_by"):
+            raise TaskRetryConflictError("Only the recorded completed attempt can be resent")
+        before = deepcopy(record)
+        response = await self.complete_task(task_id, before["completed_by"], before["result"], attempt)
+        return {**response, "task_id": task_id, "task_unchanged": self.queue.tasks[task_id] == before}
+
     async def retry_failed_task(self, task_id, job_id, attempt):
         async with self.request_lock:
             await self._sync_queue()

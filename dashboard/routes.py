@@ -7,10 +7,14 @@ from fastapi.staticfiles import StaticFiles
 from coordinator.job import RenderJob
 from dashboard.gateway import DashboardGateway
 from dashboard.history_routes import install_history
-from task.requests import FailedTaskRetry
+from task.requests import CompletionResend, FailedTaskRetry
 
 
 class DashboardTaskRetry(FailedTaskRetry):
+    run_id: str
+
+
+class DashboardCompletionResend(CompletionResend):
     run_id: str
 
 
@@ -38,6 +42,19 @@ def install_dashboard(app, simulation):
             response = DashboardGateway(manager).leader_request(
                 "POST", f"/tasks/{task_id}/retry", json=request.model_dump(exclude={"run_id"}))
             return response.json()
+
+    @router.post("/tasks/{task_id}/resend-completion")
+    def resend_completion(request: DashboardCompletionResend, task_id: int = PathParameter(ge=0)):
+        with simulation.access() as manager:
+            if request.run_id != manager.run_id:
+                raise HTTPException(409, "The simulation changed. Refresh before resending a completion.")
+            if not manager.running or simulation.phase != "running":
+                raise HTTPException(409, "Resume or start the simulation before resending a completion.")
+            if manager.mode != "raft":
+                raise HTTPException(409, "Completion resend is available in Raft mode")
+            return DashboardGateway(manager).leader_request(
+                "POST", f"/tasks/{task_id}/resend-completion",
+                json=request.model_dump(exclude={"run_id"})).json()
 
     @router.get("/tiles/{task_id}")
     def tile(task_id: int, node_id: str, job_id: str = Query(min_length=1)):
