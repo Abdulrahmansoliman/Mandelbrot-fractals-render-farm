@@ -4,163 +4,77 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Mandelbrot · Distributed Systems Lab</title>
-    <link rel="stylesheet" href="/dashboard/static/styles.css?v=inspector-dialog-19">
-    <script type="module" src="/dashboard/static/app.js?v=inspector-dialog-19">
+    <link rel="stylesheet" href="/dashboard/static/styles.css?v=workspace-25">
+    <link rel="stylesheet" href="/dashboard/static/workspace.css?v=workspace-25">
+    <script type="module" src="/dashboard/static/app.js?v=workspace-25">
     </script>
   </head>
   <body>
+    <a class="skip-link" href="#workspace-main">Skip to workspace</a>
     <header class="topbar">
-      <div class="brand">
-        <svg viewBox="0 0 36 36" width="36" height="36" aria-hidden="true">
-          <path d="M4 5h12v12H4zM20 5h12v12H20zM4 21h12v10H4z" fill="currentColor"/>
-          <path d="M20 21h12v10H20z" fill="none" stroke="currentColor" stroke-width="2"/>
-        </svg>
-        <div>
-          <h1>Distributed Systems Lab</h1>
-          <p>Mandelbrot render farm</p>
-        </div>
-      </div>
-      <div class="top-actions">
-        <span id="connection" role="status">Connecting…</span>
-        <button id="pause" aria-pressed="false">Pause live view</button>
+      <a class="brand" href="#workspace-main" aria-label="Distributed Systems Lab workspace">
+        <svg viewBox="0 0 36 36" width="32" height="32" aria-hidden="true"><path d="M4 5h12v12H4zM20 5h12v12H20zM4 21h12v10H4z" fill="currentColor"/><path d="M20 21h12v10H20z" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        <div><span class="brand-kicker">Distributed</span><h1>Systems Lab</h1><p>Mandelbrot render farm</p></div>
+      </a>
+      <nav class="top-actions" aria-label="Lab navigation">
+        <span class="nav-caption">EXPERIMENT</span>
+        <a class="nav-current" href="#workspace-main" aria-current="page"><span aria-hidden="true">01</span> Live workspace</a>
         <button id="open-history">Simulation history</button>
-        <button id="open-summary">View summary</button>
-        <button id="open-statistics">Statistics &amp; comparison</button>
-        <a href="/docs" target="_blank" rel="noopener">API docs</a>
-      </div>
+        <button id="open-summary">Run summary</button>
+        <button id="open-graphs" disabled>Performance graphs</button>
+        <button id="open-statistics">Compare protocols</button>
+        <span class="nav-caption">REFERENCE</span>
+        <a href="/docs" target="_blank" rel="noopener">API documentation <span aria-hidden="true">↗</span></a>
+      </nav>
+      <div class="rail-footer"><span class="rail-label">LIVE MONITOR</span><span id="connection" role="status">Connecting…</span><p>Real processes.<br>Observable recovery.</p></div>
     </header>
-    <main>
+    <main id="workspace-main" tabindex="-1">
       <div class="page-intro">
-        <div>
-          <h2>Watch the work. Test the recovery.</h2>
-          <p>Real processes, recorded messages, and accepted tile results.</p>
-        </div>
-        <span class="mode" id="mode">Starting</span>
+        <div><span class="eyebrow">DISTRIBUTED RENDERING</span><h2>Cluster workspace</h2><p>Follow the work. Introduce a failure. Watch recovery.</p></div>
+        <div class="workspace-actions"><button id="open-settings" class="primary" aria-haspopup="dialog">Configure run <span aria-hidden="true">＋</span></button></div>
       </div>
+      <div class="run-strip"><span class="mode" id="mode">Starting</span><p id="simulation-status" role="status">Connecting to the simulation manager…</p><div class="run-actions" role="group" aria-label="Simulation controls"><button id="start-simulation" class="primary" type="button" title="Start a fresh simulation using the settings in Configure run" disabled>Start new simulation</button><button id="pause-simulation" type="button" aria-pressed="false" disabled>Pause simulation</button></div></div>
       <div id="notice" class="notice" role="status" aria-live="polite" hidden>
       </div>
+      <p id="simulation-paused-banner" class="notice" role="status" hidden><strong>Simulation paused.</strong> Coordinators, workers and scheduled chaos are paused. Resume continues the same processes; real-time deadlines may expire during the pause.</p>
       <div id="paused-banner" class="notice paused-banner" hidden>
         <p><strong>Live view paused.</strong> The simulation and terminal keep running.</p>
         <button id="resume-live">Resume live view</button>
       </div>
-      <div class="workspace">
-        <section class="panel job-panel" aria-labelledby="job-title">
-          <div class="panel-heading">
-            <div>
-              <h2 id="job-title">Simulation settings</h2>
-              <p id="job-help">Configure the next run. Each new simulation keeps the previous run saved.</p>
-            </div>
-            <label class="preset-label">Image size<select id="preset">
-                <option value="800,600">800 × 600</option>
-                <option value="1200,900">1200 × 900</option>
-                <option value="custom">Custom</option>
-              </select>
-            </label>
-          </div>
-          <p id="simulation-status" role="status">Connecting to the simulation manager?</p>
-          <form id="job-form">
-            <div class="simulation-fields">
-              <label>Workers<input name="worker_count" type="number" min="1" max="16" value="3" required></label>
-              <label>Task timeout (seconds)<input name="task_timeout" type="number" min="5" max="3600" value="30" required></label>
-              <label>Simulation pace<select name="speed_factor" aria-describedby="pace-help">
-                  <option value="1">Normal</option>
-                  <option value="3">Slow demo</option>
-                  <option value="6">Extra slow demo</option>
-                </select></label>
-              <p>Raft uses 3 coordinators. Workers are separate processes; choose any number from 1 to 16, including 7.</p>
-            </div>
-            <p class="footnote" id="pace-help">Slow modes delay real messages and pace workers so you can follow the exchange. Timeouts increase to match. Applies to a new simulation; saved restarts keep their pace.</p>
-            <div class="job-fields">
-              <label>Width<input name="width" type="number" min="2" max="2400" value="800" required>
-              </label>
-              <label>Height<input name="height" type="number" min="2" max="1800" value="600" required>
-              </label>
-              <label>Tile size<input name="tile_size" type="number" min="16" max="256" value="100" required>
-              </label>
-              <label>Iterations<input name="max_iterations" type="number" min="1" max="2000" value="100" required>
-              </label>
-            </div>
-            <details>
-              <summary>Complex plane bounds</summary>
-              <div class="job-fields">
-                <label>Real minimum<input name="real_min" type="number" value="-2" step="any" required>
-                </label>
-                <label>Real maximum<input name="real_max" type="number" value="1" step="any" required>
-                </label>
-                <label>Imaginary minimum<input name="imag_min" type="number" value="-1.125" step="any" required>
-                </label>
-                <label>Imaginary maximum<input name="imag_max" type="number" value="1.125" step="any" required>
-                </label>
-              </div>
-            </details>
-            <div class="chaos-launcher">
-              <button type="button" id="plan-chaos" disabled>Plan chaos</button>
-              <span id="chaos-plan-summary" role="status">No automatic failures planned</span>
-              <span class="footnote">Schedule failures before starting the next simulation.</span>
-            </div>
-            <div class="form-footer">
-              <p id="job-message" role="status">Start new uses fresh storage. Restart saved resumes existing work.</p>
-              <button type="submit" id="submit-job" class="primary" disabled>Start new simulation</button>
-            </div>
-          </form>
-          <div class="simulation-actions">
-            <button type="button" id="restart-simulation" disabled>Restart saved simulation</button>
-            <button type="button" id="stop-simulation" class="danger" disabled>Stop simulation</button>
-            <span>Stopping leaves this dashboard open. Pausing the live view only pauses the display.</span>
-          </div>
-        </section>
-
-        <section id="chaos-progress" class="panel chaos-progress" aria-labelledby="chaos-progress-title" hidden>
-          <div class="panel-heading">
-            <div><h2 id="chaos-progress-title">Scheduled chaos</h2><p id="chaos-progress-summary" role="status"></p></div>
-            <button type="button" id="cancel-chaos">Cancel pending actions</button>
-          </div>
-          <ol id="chaos-results" class="chaos-list"></ol>
-          <p class="footnote">Actions run on the server even if this tab is closed or the image finishes. Stop simulation cancels pending actions. Failed actions do not prevent later recovery actions.</p>
-        </section>
-
-        <section class="panel failure-panel" aria-labelledby="failure-title">
-          <div class="panel-heading">
-            <div>
-              <h2 id="failure-title">Failure controls</h2>
-              <p id="cluster-summary">Waiting for coordinator snapshots…</p>
-            </div>
+      <section class="live-controls" aria-labelledby="live-controls-title">
+        <div class="live-controls-bar">
+          <div><h2 id="live-controls-title">Live controls</h2><p>Change the running simulation and watch it recover.</p></div>
+          <button id="open-failures" type="button" aria-expanded="false" aria-controls="live-controls-content">Network &amp; failures</button>
+        </div>
+        <div id="live-controls-content" class="network-controls" hidden>
+          <p id="live-controls-feedback" class="notice" role="status" hidden></p>
+          <div class="live-quick-actions" role="group" aria-label="Quick failure controls">
             <button id="kill-leader" class="danger" disabled>Kill leader</button>
+            <button id="isolate-leader" disabled>Isolate leader</button>
+            <button id="partition-all" class="danger" disabled>Total partition</button>
+            <button id="restore-network" class="restore-action" disabled>Restore network</button>
           </div>
-          <p id="cluster-health" class="gap" hidden></p>
-          <section class="network-controls" aria-labelledby="network-title">
-            <h3 id="network-title">Network failures</h3>
-            <p>Block, delay or drop communication while processes stay alive. Dashboard monitoring remains connected.</p>
-            <div class="network-grid">
-              <div class="network-option">
-                <h4>Isolate one node</h4>
+          <p class="live-controls-help">Network faults keep processes alive. Use each node or worker card to kill or restart that process.</p>
+          <div class="live-control-sections">
+            <details class="live-control-section">
+              <summary>Block nodes &amp; links</summary>
+              <div class="live-control-fields">
                 <div class="network-actions">
                   <label>Coordinator<select id="network-node" disabled></select></label>
                   <button id="isolate-node" disabled>Isolate node</button>
-                  <button id="isolate-leader" disabled>Isolate leader</button>
                 </div>
-                <p>Disconnect one coordinator from every peer.</p>
-              </div>
-              <div class="network-option">
-                <h4>Block a specific link</h4>
+                <p>Disconnect this coordinator from every peer.</p>
                 <div class="network-actions">
                   <label>First coordinator<select id="network-source" aria-describedby="network-link-help" disabled></select></label>
                   <label>Second coordinator<select id="network-target" aria-describedby="network-link-help" disabled></select></label>
                   <button id="block-link" disabled>Block selected link</button>
                 </div>
-                <p id="network-link-help">Blocks both directions between the selected pair. Other links keep their current rules.</p>
+                <p id="network-link-help">Blocks both directions between this pair. Other links keep their rules.</p>
               </div>
-              <div class="network-option">
-                <h4>Partition and restore</h4>
-                <div class="network-actions">
-                  <button id="partition-all" class="danger" disabled>Total partition</button>
-                  <button id="restore-network" disabled>Restore network</button>
-                </div>
-                <p>Total partition blocks every coordinator pair. Restore network clears all coordinator and worker fault rules.</p>
-              </div>
-            </div>
-            <form id="network-fault-form" class="network-option fault-settings" aria-labelledby="fault-settings-title">
-              <h4 id="fault-settings-title">Delay, loss and worker connections</h4>
+            </details>
+            <details class="live-control-section">
+              <summary id="fault-settings-title">Delay, loss &amp; worker connections</summary>
+            <form id="network-fault-form" class="fault-settings" aria-labelledby="fault-settings-title">
               <div class="network-actions">
                 <label>Node or worker<select id="fault-source" disabled></select></label>
                 <label>Connects to<select id="fault-target" disabled></select></label>
@@ -174,26 +88,38 @@
               <p>Loss is sampled separately for each message. Response loss includes Raft vote/log acknowledgements and HTTP replies. A missing reply does not mean the operation failed.</p>
               <p id="fault-error" class="fault-label" role="alert" hidden></p>
             </form>
+            </details>
+          </div>
             <p id="network-status" role="status">Waiting for network rules...</p>
             <p class="footnote" id="network-rules-help">Remove rule restores only that connection, in both directions. Restore network clears every connection rule.</p>
             <ul id="network-rules" class="network-rules" aria-label="Active connection rules" aria-describedby="network-rules-help"></ul>
-          </section>
+        </div>
+      </section>
+      <div class="workspace">
+        <section id="chaos-progress" class="panel chaos-progress" aria-labelledby="chaos-progress-title" hidden>
+          <div class="panel-heading">
+            <div><h2 id="chaos-progress-title">Scheduled chaos</h2><p id="chaos-progress-summary" role="status"></p></div>
+            <button type="button" id="cancel-chaos">Cancel pending actions</button>
+          </div>
+          <ol id="chaos-results" class="chaos-list"></ol>
+          <p class="footnote">Actions run on the server even if this tab is closed or the image finishes. Stop simulation cancels pending actions. Failed actions do not prevent later recovery actions.</p>
         </section>
 
         <section class="panel cluster-panel" aria-labelledby="cluster-title">
           <div class="panel-heading">
             <div>
-              <h2 id="cluster-title">Live cluster</h2>
-              <p>Watch the nodes, messages and leader changes.</p>
+              <span class="eyebrow">01 / COMPUTE</span><h2 id="cluster-title">Live cluster</h2>
+              <p id="cluster-summary">Waiting for coordinator snapshots…</p>
             </div>
-            <label class="traffic-filter">Show arrows
+            <div class="cluster-tools"><button id="pause" aria-pressed="false">Pause live view</button><label class="traffic-filter">Show arrows
               <select id="traffic-mode">
                 <option value="all">All messages</option>
                 <option value="raft">Raft messages</option>
                 <option value="workers">Worker messages</option>
               </select>
-            </label>
+            </label></div>
           </div>
+          <p id="cluster-health" class="gap" hidden></p>
           <div class="recovery-panel" id="recovery-panel" hidden>
             <p id="recovery-status" role="status" aria-atomic="true"></p>
             <dl class="recovery-times" id="recovery-times" hidden>
@@ -274,7 +200,7 @@
         <section class="panel image-panel" aria-labelledby="image-title">
           <div class="panel-heading">
             <div>
-              <h2 id="image-title">The image, tile by tile</h2>
+              <span class="eyebrow">02 / OUTPUT</span><h2 id="image-title">The render</h2>
               <p id="image-caption">Create a job to begin rendering.</p>
             </div>
             <button id="expand-image" disabled>Expand</button>
@@ -317,13 +243,14 @@
             <button id="download" class="primary" disabled>Download PNG</button>
             <button id="finished-history" hidden>View full history</button>
             <button id="finished-summary" hidden>View summary</button>
+            <button id="finished-graphs" hidden>View graphs</button>
           </div>
           <p class="footnote" id="preview-source">Completed pixels appear after acceptance. Raft previews use locally committed results.</p>
         </section>
         <section class="panel events-panel" aria-labelledby="events-title">
           <div class="panel-heading">
             <div>
-              <h2 id="events-title">What happened</h2>
+              <span class="eyebrow">03 / OBSERVE</span><h2 id="events-title">Event timeline</h2>
               <p>Follow elections, messages, commitment, and task recovery.</p>
             </div>
             <button id="clear-filter">Clear filters</button>
@@ -353,6 +280,81 @@
         </section>
       </div>
     </main>
+    <dialog id="settings-dialog" class="job-panel" aria-labelledby="job-title">
+          <div class="panel-heading">
+            <div>
+              <span class="eyebrow">NEXT EXPERIMENT</span><h2 id="job-title">Configure your run</h2>
+              <p id="job-help">Configure the next run. Each new simulation keeps the previous run saved.</p>
+            </div>
+            <button id="close-settings" type="button">Close settings</button>
+          </div>
+          <div class="settings-preset"><label class="preset-label">Image size<select id="preset">
+                <option value="800,600">800 × 600</option>
+                <option value="1200,900">1200 × 900</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+          </div>
+          <p id="settings-dialog-feedback" class="notice" role="status" hidden></p>
+          <form id="job-form">
+            <div class="simulation-fields">
+              <label>Workers<input name="worker_count" type="number" min="1" max="16" value="3" required></label>
+              <label>Task timeout (seconds)<input name="task_timeout" type="number" min="5" max="3600" value="30" required></label>
+              <label>Simulation pace<select name="speed_factor" aria-describedby="pace-help">
+                  <option value="1">Normal</option>
+                  <option value="3">Slow demo</option>
+                  <option value="6">Extra slow demo</option>
+                </select></label>
+              <p>3 Raft coordinators. Choose 1–16 worker processes.</p>
+            </div>
+            <p class="footnote" id="pace-help">Slow modes delay real messages and pace workers so you can follow the exchange. Timeouts increase to match. Applies to a new simulation; saved restarts keep their pace.</p>
+            <div class="job-fields">
+              <label>Width<input name="width" type="number" min="2" max="2400" value="800" required>
+              </label>
+              <label>Height<input name="height" type="number" min="2" max="1800" value="600" required>
+              </label>
+              <label>Tile size<input name="tile_size" type="number" min="16" max="256" value="100" required>
+              </label>
+              <label>Iterations<input name="max_iterations" type="number" min="1" max="2000" value="100" required>
+              </label>
+            </div>
+            <details>
+              <summary>Complex plane bounds</summary>
+              <div class="job-fields">
+                <label>Real minimum<input name="real_min" type="number" value="-2" step="any" required>
+                </label>
+                <label>Real maximum<input name="real_max" type="number" value="1" step="any" required>
+                </label>
+                <label>Imaginary minimum<input name="imag_min" type="number" value="-1.125" step="any" required>
+                </label>
+                <label>Imaginary maximum<input name="imag_max" type="number" value="1.125" step="any" required>
+                </label>
+              </div>
+            </details>
+            <div class="chaos-launcher">
+              <button type="button" id="plan-chaos" disabled>Plan chaos</button>
+              <span id="chaos-plan-summary" role="status">No automatic failures planned</span>
+              <span class="footnote">Schedule failures before starting the next simulation.</span>
+            </div>
+            <div class="form-footer">
+              <p id="job-message" role="status">Start new uses fresh storage. Restart saved resumes existing work.</p>
+              <button type="submit" id="submit-job" class="primary" disabled>Start new simulation</button>
+            </div>
+          </form>
+          <div class="simulation-actions">
+            <button type="button" id="restart-simulation" disabled>Restart saved simulation</button>
+            <button type="button" id="stop-simulation" class="danger" disabled>Stop simulation</button>
+            <span>Stopping leaves this dashboard open. Pausing the live view only pauses the display.</span>
+          </div>
+        </dialog>
+    <dialog id="simulation-graphs" aria-labelledby="simulation-graphs-title">
+      <div class="panel-heading">
+        <div><h2 id="simulation-graphs-title">Simulation graphs</h2><p>See when work progressed and when it paused.</p></div>
+        <div class="graph-actions"><button id="refresh-simulation-graphs">Refresh graphs</button><button id="close-simulation-graphs">Close graphs</button></div>
+      </div>
+      <p id="simulation-graphs-status" role="status"></p>
+      <div id="simulation-graphs-content"></div>
+    </dialog>
     <dialog id="history-dialog" aria-labelledby="history-title">
       <div class="panel-heading">
         <div>
@@ -456,6 +458,7 @@
         <p id="statistics-simulation-status" role="status">Reading recorded statistics…</p>
         <dl id="statistics-simulation-metrics" class="stats-cards"></dl>
         <p id="statistics-simulation-note" class="footnote"></p>
+        <div id="statistics-simulation-charts"></div>
       </section>
       <h3>Compare fresh runs: single coordinator and Raft</h3>
       <div id="comparison-empty" class="statistics-empty" hidden><strong>No comparisons yet.</strong> Running a normal simulation does not create a comparison. Choose a scenario below and click <strong>Run comparison</strong>. It runs both modes with the same workload and adds their measured results to the table.</div>

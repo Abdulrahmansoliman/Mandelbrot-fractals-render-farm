@@ -1,14 +1,17 @@
+import {setupWorkspace, showWorkspaceNotice} from './workspace.js?v=workspace-25';
 import {byId, getJSON, post, request} from './api.js';
-import {ClusterView} from './cluster.js?v=inspector-dialog-19';
+import {ClusterView} from './cluster.js?v=workspace-25';
 import {Timeline} from './timeline.js';
 import {TilePreview} from './preview.js?v=message-lanes-5';
-import {SimulationControls} from './simulation.js?v=statistics-12';
+import {SimulationControls} from './simulation.js?v=workspace-25';
 import {ElectionTrail} from './election.js?v=demo-pace-8';
 import {HistoryView} from './history.js';
-import {NetworkControls} from './network.js?v=remove-rule-16';
+import {NetworkControls} from './network.js?v=workspace-25';
 import {RecoveryView} from './recovery.js?v=network-recovery-9';
-import {SummaryView, ComparisonView} from './statistics.js?v=network-stats-14';
+import {SummaryView, ComparisonView} from './statistics.js?v=simple-graphs-22';
+import {SimulationCharts} from './simulation_charts.js?v=simple-graphs-22';
 
+setupWorkspace();
 const timeline = new Timeline();
 const election = new ElectionTrail();
 const cluster = new ClusterView(id => timeline.selectActor(id), retryFailedTask);
@@ -24,8 +27,10 @@ const summary = new SummaryView(simulation, history);
 const comparison = new ComparisonView(simulation, summary, notice);
 const network = new NetworkControls(simulation, notice, resumeLive);
 const recovery = new RecoveryView();
+const simulationCharts = new SimulationCharts();
 
 function notice(message, error = false) {
+  showWorkspaceNotice(message, error);
   byId('notice').hidden = false;
   byId('notice').classList.toggle('error', error);
   byId('notice').textContent = message;
@@ -47,7 +52,7 @@ async function action(button, operation) {
 }
 
 async function control(button, kind, id, operation) {
-  if (simulation.isChanging) return;
+  if (simulation.isChanging || simulation.info?.phase === 'paused') return;
   await action(button, async () => {
     const result = await post(`/${kind}/${encodeURIComponent(id)}/${operation}`);
     const changed = result[operation === 'kill' ? 'killed' : 'restarted'];
@@ -72,7 +77,7 @@ function setPaused(value) {
   byId('pause').setAttribute('aria-pressed', String(paused));
   byId('paused-banner').hidden = !paused;
   byId('connection').textContent = paused ? 'Live view paused' : 'Refreshing...';
-  cluster.setTrafficPaused(paused);
+  cluster.setTrafficPaused(paused || simulation.info?.phase === 'paused');
 }
 
 function resumeLive() { setPaused(false); }
@@ -123,7 +128,7 @@ async function refreshState() {
   const next = await getJSON('/dashboard/state');
   if (paused || document.hidden || requestedRun !== runId || next.run_id !== runId) return;
   next.simulation_phase = simulation.info?.phase;
-  next.controls_disabled = simulation.isChanging;
+  next.controls_disabled = simulation.isChanging || simulation.info?.phase === 'paused';
   state = next;
   network.update(next);
   recovery.update(next);
@@ -134,10 +139,12 @@ async function refreshState() {
   timeline.setActors([...next.nodes.map(node => node.node_id), ...Object.keys(next.workers)]);
   cluster.render(next);
   preview.update(next);
+  if (simulation.info?.phase === 'paused') byId('download').disabled = true;
   const counts = next.preview?.counts;
   byId('finished-history').hidden = !counts || counts.PENDING + counts.RUNNING > 0
     || counts.COMPLETED + counts.FAILED === 0;
   byId('finished-summary').hidden = byId('finished-history').hidden;
+  simulationCharts.update(simulation.info, next);
 
 }
 
@@ -159,12 +166,16 @@ async function poll() {
   try {
     await simulation.refresh();
     adoptRun(simulation.info.run_id);
+    if (state?.run_id !== simulation.info.run_id) simulationCharts.update(simulation.info, null);
     cluster.setPace(simulation.info.settings.speed_factor || 1);
+    cluster.setTrafficPaused(paused || simulation.info.phase === 'paused');
   }
   catch (error) {
     simulation.info = null;
     byId('simulation-status').textContent = 'Dashboard server unavailable. Run python main.py to reconnect.';
     byId('submit-job').disabled = true;
+    byId('start-simulation').disabled = true;
+    byId('pause-simulation').disabled = true;
     byId('restart-simulation').disabled = true;
     byId('stop-simulation').disabled = true;
     byId('plan-chaos').disabled = true;
@@ -179,7 +190,7 @@ async function poll() {
   if (runId && !paused && !document.hidden) {
     try {
       await refreshState();
-      if (!paused && !document.hidden) preview.loadTiles();
+      if (!paused && !document.hidden && simulation.info?.phase !== 'paused') preview.loadTiles();
     } catch (error) {
       byId('connection').textContent = `Live data unavailable${lastUpdated ? ` · last update ${lastUpdated.toLocaleTimeString()}` : ''}`;
       byId('cluster-stage').classList.add('is-stale');

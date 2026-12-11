@@ -127,18 +127,21 @@ export class ClusterView {
     }
     const responding = state.nodes.filter(node => node.reachable).length;
     byId('cluster-summary').textContent = `${responding}/${state.nodes.length} responding to the monitor. Observed leader: ${state.leader_id || 'none'}.`;
+    if (state.simulation_phase === 'paused') byId('cluster-summary').textContent = 'Simulation paused. Showing the last snapshot before pause.';
     const health = byId('cluster-health');
     const alive = state.nodes.filter(node => node.alive).length;
     health.hidden = false;
     health.textContent = ['starting', 'restarting', 'electing', 'creating_job'].includes(state.simulation_phase)
       ? 'Watching startup and the first election. Process controls become available when startup finishes.'
-      : !state.nodes.length ? 'No processes started. Choose your settings above, then start a simulation.'
+      : state.simulation_phase === 'paused' ? 'Coordinators and workers are suspended. Resume simulation to continue.'
+      : !state.nodes.length ? 'No processes started. Open Configure run to start a simulation.'
       : state.simulation_phase === 'stopped' ? 'Simulation stopped. Use Restart saved simulation to recover this work, or Start new simulation for a fresh job.'
       : alive < Math.floor(state.nodes.length / 2) + 1 ? 'A majority of coordinators is stopped. Restart nodes to allow Raft to commit work.'
       : !state.leader_id ? 'Waiting for an elected leader. Watch the election events below.'
       : state.preview?.tasks.length && state.preview.counts.COMPLETED === state.preview.tasks.length
         ? 'Image finished. Coordinators keep running; start a new simulation to render another image.' : '';
     health.hidden = !health.textContent;
+    health.classList.toggle('finished', health.textContent.startsWith('Image finished.'));
     const killLeader = byId('kill-leader');
     if (!killLeader.dataset.busy) killLeader.disabled = state.controls_disabled || !state.leader_id;
     this.renderInspector();

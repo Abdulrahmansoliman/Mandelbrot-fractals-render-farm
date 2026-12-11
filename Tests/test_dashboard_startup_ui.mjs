@@ -65,7 +65,7 @@ const event = (id, type, cursor, node_id = 'node_1') => ({event_id: id, event_ty
   cursor, node_id, term: 1, level: 'INFO', message: `${type}: ${id}`, timestamp: new Date().toISOString()});
 const page = (run_id, events, next_cursor) => ({run_id, events, next_cursor, has_more: false, gap: false});
 function assertStartupControlsDisabled() {
-  for (const id of ['submit-job', 'restart-simulation', 'stop-simulation', 'kill-leader', 'process-kill',
+  for (const id of ['submit-job', 'start-simulation', 'pause-simulation', 'restart-simulation', 'stop-simulation', 'kill-leader', 'process-kill',
     'isolate-node', 'isolate-leader', 'block-link', 'partition-all', 'restore-network']) {
     assert.equal(element(id).disabled, true, `${id} must stay disabled during startup`);
   }
@@ -129,5 +129,34 @@ assert.equal(JSON.parse(startRequest.options.body).speed_factor, 6);
 startRequest.resolve(simulation);
 await starting;
 assert.equal(controls.isChanging, false);
+
+let submitted = false;
+element('job-form').checkValidity = () => true;
+element('job-form').requestSubmit = () => { submitted = true; };
+element('start-simulation').listeners.click();
+assert.equal(submitted, true, 'Dashboard start must submit the existing configured form');
+element('job-form').checkValidity = () => false;
+element('settings-dialog').showModal = () => { element('settings-dialog').open = true; };
+element('settings-dialog').close = () => { element('settings-dialog').open = false; };
+element('job-form').reportValidity = () => { element('job-form').reported = true; };
+element('start-simulation').listeners.click();
+assert.equal(element('settings-dialog').open, true);
+assert.equal(element('job-form').reported, true);
+
+const pausing = controls.perform('pause');
+const pauseRequest = takeRequest('/simulation/pause');
+assert.equal(JSON.parse(pauseRequest.options.body).run_id, simulation.run_id);
+simulation = {...simulation, phase: 'paused'};
+pauseRequest.resolve(simulation);
+await pausing;
+assert.equal(element('pause-simulation').textContent, 'Resume simulation');
+assert.equal(element('pause-simulation').disabled, false);
+assert.equal(element('simulation-paused-banner').hidden, false);
+const resuming = controls.perform('resume');
+simulation = {...simulation, phase: 'running'};
+takeRequest('/simulation/resume').resolve(simulation);
+await resuming;
+assert.equal(element('pause-simulation').textContent, 'Pause simulation');
+assert.equal(element('simulation-paused-banner').hidden, true);
 
 console.log('Startup UI checks passed: independent election polling, startup controls, stale-run rejection, and immediate live resume.');

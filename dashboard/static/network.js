@@ -87,7 +87,7 @@ export class NetworkControls {
   render() {
     const rules = this.state?.network;
     const sameRun = this.state?.run_id === this.simulation.info?.run_id;
-    const available = !!rules && sameRun && this.state.mode === 'raft' && !this.busy && !this.simulation.isChanging;
+    const available = !!rules && sameRun && this.state.mode === 'raft' && !this.busy && !this.simulation.isChanging && this.simulation.info?.phase !== 'paused';
     const running = available && this.simulation.info?.phase === 'running';
     const isolated = rules?.isolated_nodes || [];
     const links = rules?.blocked_links || [];
@@ -115,7 +115,10 @@ export class NetworkControls {
       : faults.length ? `Delay or loss rules active on ${faults.length} connection(s).`
       : 'No network faults are configured.';
     byId('network-status').classList.toggle('partition-active', links.length > 0 || faults.length > 0);
-    const markup = this.connectionRules().map(rule => {
+    const connections = this.connectionRules();
+    byId('open-failures').textContent = `Network & failures${connections.length ? ` (${connections.length})` : ''}`;
+    byId('open-failures').classList.toggle('faults-active', connections.length > 0);
+    const markup = connections.map(rule => {
       const pair = `${rule.source} ↔ ${rule.target}`;
       const details = [];
       if (rule.blocked) details.push('Blocked in both directions');

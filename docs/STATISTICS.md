@@ -1,5 +1,31 @@
 # Statistics and comparison
 
+## Graphs for a normal simulation
+
+Charts are kept off the main dashboard. Click **Graphs** in the header or
+**View graphs** beside a finished image to open a separate window. No comparison
+is needed. The main chart shows rendering progress with rounded time labels and
+up to six numbered major events explained below it. Flat sections mean no newly
+accepted results, not necessarily that workers stopped computing. Nearby events
+are omitted from the simple chart to keep its labels readable.
+Expand **Detailed throughput and all event markers** to see throughput, election
+attempts and the full marker list. This section starts collapsed.
+The same graphs appear under **Your simulation** in **Statistics & comparison**.
+
+They are rebuilt from saved events, so existing simulations can show them too.
+Zero is recorded job creation, with initial elections before zero. The chart ends
+at recorded job completion; idle heartbeats do not keep extending a finished chart.
+Demo pacing and downtime are included. Restart sessions use saved wall-clock times,
+so clock changes can distort timing. Missing events can undercount progress.
+Long runs use larger bins to keep at most 600 intervals. Cumulative values are
+shown at interval ends. Single-coordinator recomputation after restart counts again;
+this curve measures accepted work, not the current number of unique stored tiles.
+
+Graphs load only when the window opens or **Refresh graphs** is clicked. Starting
+a different simulation closes the window and clears old data. Expand the data
+tables below the plots for the recorded values. Close the window or press Escape
+to return to the dashboard.
+
 I can open **Statistics & comparison** beside **Simulation history**. I choose
 the image size, bounds, iterations and worker count in Simulation settings first.
 The comparison window uses those settings for both modes.

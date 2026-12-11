@@ -205,6 +205,15 @@ main{
 .stats-settings label{display:grid;gap:6px;font-size:14px}
 .stats-settings label[hidden]{display:none}
 .throughput-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:18px 0}
+#simulation-graphs{width:min(1050px,96vw)}
+#simulation-graphs .panel-heading{flex-wrap:wrap}
+.graph-actions{display:flex;flex-wrap:wrap;gap:10px}
+.simulation-plots .throughput-grid{grid-template-columns:1fr}
+.graph-key-events{padding-left:28px;line-height:1.6}
+.graph-key-events li{padding:5px 0;overflow-wrap:anywhere}
+.simple-progress h3{margin:0}
+.throughput-card svg .graph-marker-number{fill:white;font-weight:700;font-size:15px}
+.detailed-throughput>summary{font-size:15px;min-height:44px;padding:12px 0;font-weight:600}
 .throughput-card{min-width:0;border:1px solid var(--line);border-radius:8px;padding:18px;background:white}
 .throughput-card h4{margin:0 0 6px;font-size:18px}
 .throughput-card>p{margin:6px 0 12px}
@@ -578,20 +587,34 @@ main{
   margin-top:8px
 }
 .image-footer{
-  display:flex;
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,140px),1fr));
   gap:12px;
-  justify-content:space-between;
-  align-items:center;
+  align-items:stretch;
   margin-top:14px
 }
 .image-footer p{
+  grid-column:1 / -1;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  overflow-wrap:anywhere;
   font-size:12px;
   margin:0;
   color:var(--muted)
 }
+.image-footer p label{
+  flex-direction:row;
+  align-items:center;
+  gap:8px
+}
 .image-footer button{
+  min-width:0;
+  min-height:44px;
   font-size:13px;
-  white-space:nowrap
+  white-space:normal
 }
 #task-selection{
   width:64px;
@@ -914,10 +937,6 @@ dialog .preview-frame{
   }
   .job-fields{
     grid-template-columns:repeat(2,minmax(0,1fr))
-  }
-  .image-footer{
-    align-items:stretch;
-    flex-direction:column
   }
   .panel-heading h2{
     font-size:18px

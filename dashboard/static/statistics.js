@@ -1,5 +1,6 @@
 import {byId, escapeHTML, getJSON, post} from './api.js';
-import {throughputCharts} from './throughput.js?v=network-stats-14';
+import {throughputCharts} from './throughput.js?v=simple-graphs-22';
+import {simulationCharts} from './simulation_plot.js?v=simple-graphs-22';
 
 const number = (value, digits = 3) => value == null ? 'Not measured' : Number(value).toLocaleString(undefined, {maximumFractionDigits: digits});
 const card = (label, value) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`;
@@ -145,6 +146,7 @@ export class ComparisonView {
     const generation = ++this.simulationGeneration;
     const id = this.simulation.info?.simulation_id;
     byId('statistics-simulation-metrics').innerHTML = '';
+    byId('statistics-simulation-charts').innerHTML = '';
     byId('statistics-simulation-note').textContent = '';
     byId('statistics-view-summary').disabled = true;
     byId('statistics-simulation-status').textContent = id ? 'Reading the recorded statistics for your simulation…' : 'Start a simulation to record statistics here.';
@@ -153,6 +155,7 @@ export class ComparisonView {
       const data = await getJSON(`/dashboard/summary/${id}`);
       if (generation !== this.simulationGeneration || id !== this.simulation.info?.simulation_id) return;
       const duration = data.job_duration_seconds;
+      byId('statistics-simulation-charts').innerHTML = simulationCharts(data, 'statistics-simulation');
       const throughput = duration > 0 && data.completed_tiles != null ? data.completed_tiles / duration : null;
       const mode = data.simulation.mode === 'single' ? 'Single coordinator' : 'Raft';
       byId('statistics-simulation-status').textContent = `${mode} · ${data.simulation.worker_count} workers · ${data.outcome}.`;

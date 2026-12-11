@@ -1,7 +1,7 @@
 import {byId, getJSON, post} from './api.js';
 import {ChaosPlanner} from './chaos.js?v=chaos-plan-11';
 
-const changing = ['starting', 'restarting', 'stopping', 'electing', 'creating_job'];
+const changing = ['starting', 'restarting', 'stopping', 'electing', 'creating_job', 'pausing'];
 
 export class SimulationControls {
   constructor(notice, onChanged) {
@@ -11,6 +11,17 @@ export class SimulationControls {
     this.busy = false;
     this.initialized = false;
     this.chaos = new ChaosPlanner(this, notice);
+    byId('start-simulation').addEventListener('click', () => {
+      if (!this.info || this.isChanging) return;
+      const form = byId('job-form');
+      if (!form.checkValidity()) {
+        const dialog = byId('settings-dialog');
+        if (!dialog.open) dialog.showModal();
+        form.reportValidity();
+        return;
+      }
+      form.requestSubmit();
+    });
     byId('job-form').addEventListener('submit', event => {
       event.preventDefault();
       const values = Object.fromEntries([...new FormData(event.target)].map(([key, value]) => [key, Number(value)]));
@@ -22,6 +33,7 @@ export class SimulationControls {
       this.perform('new', {worker_count, task_timeout, speed_factor, job, chaos_plan: this.chaos.getPlan()});
     });
     byId('stop-simulation').addEventListener('click', () => this.perform('stop'));
+    byId('pause-simulation').addEventListener('click', () => this.perform(this.info?.phase === 'paused' ? 'resume' : 'pause'));
     byId('restart-simulation').addEventListener('click', () => this.perform('restart'));
     byId('preset').addEventListener('change', event => {
       if (event.target.value === 'custom') return;
@@ -57,7 +69,7 @@ export class SimulationControls {
       byId('preset').value = ['800,600', '1200,900'].includes(size) ? size : 'custom';
       this.initialized = true;
     }
-    const labels = {stopped: 'Simulation stopped', running: 'Simulation running', starting: 'Starting processes…',
+    const labels = {stopped: 'Simulation stopped', running: 'Simulation running', paused: 'Simulation paused', pausing: 'Pausing processes…', starting: 'Starting processes…',
       restarting: 'Restarting from saved work…', stopping: 'Stopping processes…', electing: 'Waiting for a Raft leader…',
       creating_job: 'Committing the new job…', failed: 'Simulation could not start'};
     const pace = {1: 'Normal pace', 3: 'Slow demo', 6: 'Extra slow demo'}[settings.speed_factor || 1];
@@ -70,6 +82,12 @@ export class SimulationControls {
     byId('job-form').setAttribute('aria-busy', String(this.isChanging));
     for (const input of form.querySelectorAll('input, select, button')) input.disabled = this.isChanging;
     byId('preset').disabled = this.isChanging;
+    byId('start-simulation').disabled = this.isChanging;
+    byId('start-simulation').textContent = this.isChanging ? 'Working\u2026' : 'Start new simulation';
+    byId('pause-simulation').disabled = this.isChanging || !['running', 'paused'].includes(phase);
+    byId('pause-simulation').textContent = phase === 'paused' ? 'Resume simulation' : 'Pause simulation';
+    byId('pause-simulation').setAttribute('aria-pressed', String(phase === 'paused'));
+    byId('simulation-paused-banner').hidden = phase !== 'paused';
     byId('stop-simulation').disabled = this.isChanging || phase === 'stopped' || phase === 'failed';
     byId('restart-simulation').disabled = this.isChanging;
     byId('submit-job').textContent = this.isChanging ? 'Working…' : 'Start new simulation';
@@ -82,21 +100,28 @@ export class SimulationControls {
 
   async perform(operation, settings = {}) {
     if (!this.info || this.isChanging) return;
+    const settingsDialog = byId('settings-dialog');
+    if (settingsDialog?.open) settingsDialog.close();
     this.busy = true;
     this.render();
     this.onChanged();
-    if (operation !== 'stop') {
+    if (['new', 'restart'].includes(operation)) {
       byId('cluster-title').scrollIntoView({block: 'start',
         behavior: globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
     }
-    this.notice(operation === 'new' ? 'Starting a new simulation. Previous work stays saved.' : `${operation === 'stop' ? 'Stopping' : 'Restarting'} the simulation…`);
+    const progress = {new: 'Starting a new simulation. Previous work stays saved.', stop: 'Stopping the simulation…',
+      restart: 'Restarting the simulation…', pause: 'Pausing the coordinator and worker processes…', resume: 'Resuming the simulation…'};
+    this.notice(progress[operation]);
     try {
       this.info = await post(`/simulation/${operation}`, {run_id: this.info.run_id, ...settings},
         {signal: AbortSignal.timeout(120000 * (settings.speed_factor || this.info.settings.speed_factor || 1))});
       this.onChanged();
-      this.notice(operation === 'new' ? 'New simulation started. Workers are rendering the new job.'
-        : operation === 'stop' ? 'Simulation stopped. The dashboard stays open and the work is saved.'
-        : 'Saved simulation restarted. Finished jobs remain finished; choose Start new simulation to render again.');
+      const completed = {new: 'New simulation started. Workers are rendering the new job.',
+        stop: 'Simulation stopped. The dashboard stays open and the work is saved.',
+        restart: 'Saved simulation restarted. Finished jobs remain finished; choose Start new simulation to render again.',
+        pause: 'Simulation paused. Coordinators, workers and scheduled chaos are paused.',
+        resume: 'Simulation resumed. Expired deadlines may trigger elections or retries.'};
+      this.notice(completed[operation]);
     } catch (error) {
       this.notice(`${error.message} Check the simulation status before retrying.`, true);
     } finally {
