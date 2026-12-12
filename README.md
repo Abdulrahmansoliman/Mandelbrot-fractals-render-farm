@@ -12,9 +12,19 @@ The public dashboard requires a shared login. It runs separate processes on one 
 
 ## What are we building together?
 
-A Mandelbrot image comes from repeating a mathematical calculation for each pixel. You may have seen its black shape surrounded by colorful patterns. Each pixel can be calculated separately, so several workers can share the work.
+A **Mandelbrot image** shows a fractal. To draw it, I use each pixel's position to get a complex number `c`. For each pixel, I start with `z = 0` and repeat this calculation.
 
-I split the image into small rectangles called **tiles**. A worker calculates the pixels in its tile and sends the result back. The accepted tiles are then placed in their correct positions until they form the complete image. For example, an 800 × 600 image with 100 × 100 tiles gives me 48 tasks to distribute.
+```text
+z = z² + c
+```
+
+If `|z| > 2`, the point escapes. How quickly it escapes determines the pixel's color. If it hasn't escaped by the time I reach the iteration limit, I color the pixel black.
+
+**Why so many iterations?** A point near the fractal's boundary can take a long time to escape. If I stop too early, I might color it black. A higher limit helps me see more detail along the boundary.
+
+An **800 × 600 image has 480,000 pixels**. At 1,000 iterations per pixel, that's up to **480 million repetitions**, though many pixels finish much earlier.
+
+Since each pixel is independent, I can split the image into **48 tiles** of 100 × 100 pixels each. Workers calculate different tiles at the same time and send them back so I can put the image together.
 
 ![Example Mandelbrot image with a black shape surrounded by colorful patterns](docs/images/mandelbrot-example.png)
 
